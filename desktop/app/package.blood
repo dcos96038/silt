@@ -1,0 +1,33 @@
+Package {
+    name: "desktop"
+    entry: "desktop.main"
+    deps: [Dep { name: "objc", allow_ffi: true }]
+    ffi: Ffi {
+        symbols: ["CFRelease",
+            "CMSampleBufferCopyPCMDataIntoAudioBufferList",
+            "CMSampleBufferGetFormatDescription",
+            "CMSampleBufferGetNumSamples",
+            "CMSampleBufferGetPresentationTimeStamp",
+            "CMTimeGetSeconds",
+            "_Block_copy",
+            "class_addMethod",
+            "class_addProtocol",
+            "imp_implementationWithBlock",
+            "memcpy",
+            "memset",
+            "objc_allocateClassPair",
+            "objc_autoreleasePoolPop",
+            "objc_autoreleasePoolPush",
+            "objc_getAssociatedObject",
+            "objc_getClass",
+            "objc_getProtocol",
+            "objc_msgSend",
+            "objc_registerClassPair",
+            "objc_setAssociatedObject",
+            "objc_sync_enter",
+            "objc_sync_exit",
+            "sel_registerName",
+            "umask"]
+        macos: Link { frameworks: ["AppKit", "AVFoundation", "ScreenCaptureKit", "CoreMedia", "CoreAudio"] }
+    }
+}

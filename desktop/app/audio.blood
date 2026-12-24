@@ -1,0 +1,177 @@
+namespace desktop
+
+// Completion handlers can run off the main queue. Publish only retained objects.
+priv fn publish(box:u64,key:str,obj:u64) needs { Mac } {
+    let _ = Mac.lock(box)
+    defer { let _ = Mac.unlock(box) }
+    store(box,key,obj)
+}
+priv fn take(box:u64,key:str) -> u64 needs { Mac } {
+    let _ = Mac.lock(box)
+    defer { let _ = Mac.unlock(box) }
+    let obj = auto(get(value(box,key),c"retain"))
+    store(box,key,0)
+    obj
+}
+priv fn fetch(box:u64) needs { Mac,objc.BlockRuntime } {
+    let _ = get(box,c"retain")
+    let done = Mac.pair() { content,err =>
+        pair_result(content,err,box)
+    }
+    defer objc.block_release(move done)
+    Mac.content(Mac.cls(c"SCShareableContent"),Mac.sel(c"getShareableContentExcludingDesktopWindows:onScreenWindowsOnly:completionHandler:"),1,1,done)
+}
+priv fn request(box:u64,mic:bool) needs { Mac,objc.BlockRuntime } {
+    if !mic { fetch(box); return }
+    let _ = get(box,c"retain")
+    let done = Mac.permission() { ok =>
+        permission_result(ok,box)
+    }
+    defer objc.block_release(move done)
+    Mac.request(Mac.cls(c"AVCaptureDevice"),Mac.sel(c"requestAccessForMediaType:completionHandler:"),ns("soun"),done)
+}
+priv fn finish(box:u64,stream:u64,stop:bool) needs { Mac,objc.BlockRuntime } {
+    let _ = get(box,c"retain")
+    let done = Mac.single() { err =>
+        single_result(err,box,stop)
+    }
+    defer objc.block_release(move done)
+    let sel = if stop { Mac.sel(c"stopCaptureWithCompletionHandler:") } else { Mac.sel(c"startCaptureWithCompletionHandler:") }
+    Mac.complete(stream,sel,done)
+}
+
+priv fn pair_result(content:u64,err:u64,box:u64) needs { Mac } {
+        provide { Mac } {
+            defer drop_ref(box)
+            if err != 0 { publish(box,"failure",get(err,c"localizedDescription")) }
+            else { publish(box,"content",content) }
+        }
+}
+
+priv fn permission_result(ok:u8,box:u64) needs { Mac } {
+        provide { Mac } {
+            defer drop_ref(box)
+            if ok == 1 { publish(box,"allowed",ns("yes")) }
+            else { publish(box,"failure",ns("Enable microphone access in System Settings.")) }
+        }
+}
+
+priv fn single_result(err:u64,box:u64,stop:bool) needs { Mac } {
+        provide { Mac } {
+            defer drop_ref(box)
+            if err != 0 { publish(box,"failure",get(err,c"localizedDescription")) }
+            else if stop { publish(box,"finished",ns("yes")) }
+            else { publish(box,"started",ns("yes")) }
+        }
+}
+
+priv fn receiver_box(receiver:u64) -> u64 needs { Mac } {
+    Mac.attached(receiver,Mac.sel(c"siltAudioContext"))
+}
+priv fn receive(receiver:u64,stream:u64,sample:u64,kind:u64) needs { Mac } {
+    let box = receiver_box(receiver)
+    if box == 0 || sample == 0 || (kind != 1 && kind != 2) { return }
+    let _ = Mac.lock(box)
+    defer { let _ = Mac.unlock(box) }
+    let count = Mac.samples(sample)
+    if count == 0 || count > 1000000 { return }
+    let format = auto(call(get(Mac.cls(c"AVAudioFormat"),c"alloc"),c"initWithCMAudioFormatDescription:",Mac.format(sample)))
+    let buffer = auto(Mac.two(get(Mac.cls(c"AVAudioPCMBuffer"),c"alloc"),Mac.sel(c"initWithPCMFormat:frameCapacity:"),format,count))
+    if buffer == 0 { publish(box,"failure",ns("Unsupported audio format.")); return }
+    set(buffer,c"setFrameLength:",count)
+    if Mac.pcm(sample,0,count.to_i32(),get(buffer,c"mutableAudioBufferList")) != 0 {
+        publish(box,"failure",ns("Unable to copy audio."))
+        return
+    }
+    let key = if kind == 2 { "mic" } else { "system" }
+    let time = Mac.seconds(Mac.pts(sample))
+    save_buffer(box,key,format,buffer,time)
+}
+
+priv fn save_buffer(box:u64,key:str,format:u64,buffer:u64,time:f64) needs { Mac } {
+    let err:u64 = 0
+    let file = value(box,key)
+    if file == 0 {
+        let path = read(value(box,"folder"))
+        file = Mac.file(get(Mac.cls(c"AVAudioFile"),c"alloc"),Mac.sel(c"initForWriting:settings:commonFormat:interleaved:error:"),url("$path/${key}.caf"),get(format,c"settings"),get(format,c"commonFormat"),get(format,c"isInterleaved").to_u8(),mut err)
+        if file == 0 { publish(box,"failure",ns("Cannot create audio file.")); return }
+        store(box,key,file)
+        drop_ref(file)
+    }
+    if call(get(file,c"processingFormat"),c"isEqual:",format) == 0 {
+        publish(box,"failure",ns("Audio device changed. Start a new recording."))
+        return
+    }
+    if value(box,"origin") == 0 { store(box,"origin",Mac.scalar(Mac.cls(c"NSNumber"),Mac.sel(c"numberWithDouble:"),time)) }
+    let rate = Mac.number(format,Mac.sel(c"sampleRate"))
+    let gap = (time - Mac.number(value(box,"origin"),Mac.sel(c"doubleValue"))) * rate - get(file,c"framePosition").to_f64()
+    if gap > rate * 86400.0 { publish(box,"failure",ns("Audio timestamps changed.")); return }
+    if gap > rate * 0.05 {
+        let silence = auto(Mac.two(get(Mac.cls(c"AVAudioPCMBuffer"),c"alloc"),Mac.sel(c"initWithPCMFormat:frameCapacity:"),format,8192))
+        if silence == 0 { publish(box,"failure",ns("Audio allocation failed.")); return }
+        set(silence,c"setFrameLength:",8192)
+        let n = get(format,c"channelCount").to_u32().to_u64()
+        let interleaved = get(format,c"isInterleaved") != 0
+        let planes:u64 = if interleaved { 1 } else { n }
+        for i in 0..planes {
+            let bytes = if interleaved { n * 8192 * 4 } else { 8192 * 4 }
+            if get(format,c"commonFormat") != 1 { publish(box,"failure",ns("Unsupported silence format.")); return }
+            let data = get(silence,c"floatChannelData")
+            if data == 0 { publish(box,"failure",ns("Missing PCM channel data.")); return }
+            let dest:u64 = 0
+            let _ = Mac.copy_word(mut dest,data + i * 8,8)
+            if dest == 0 { publish(box,"failure",ns("Missing PCM buffer.")); return }
+            let _ = Mac.clear_pcm(dest,0,bytes)
+        }
+        let left = gap.to_u64()
+        while left > 0 {
+            let amount = std.num.min(left,8192)
+            set(silence,c"setFrameLength:",amount)
+            if Mac.write(file,Mac.sel(c"writeFromBuffer:error:"),silence,mut err) == 0 { publish(box,"failure",ns("Audio write failed.")); return }
+            left -= amount
+        }
+    }
+    if Mac.write(file,Mac.sel(c"writeFromBuffer:error:"),buffer,mut err) == 0 { publish(box,"failure",ns("Audio write failed.")) }
+}
+
+priv fn register_receiver() -> u64 needs { Mac,objc.BlockRuntime } {
+    let cl = Mac.alloc_class(Mac.cls(c"NSObject"),c"SiltReceiver",0)
+    let data = Mac.callback() { receiver,stream,sample,kind => receive(receiver,stream,sample,kind) }
+    defer objc.block_release(move data)
+    let failure = Mac.failure() { receiver,_stream,err => publish(receiver_box(receiver),"failure",get(err,c"localizedDescription")) }
+    defer objc.block_release(move failure)
+    let _ = Mac.conform(cl,Mac.proto(c"SCStreamOutput"))
+    let _ = Mac.conform(cl,Mac.proto(c"SCStreamDelegate"))
+    let _ = Mac.method(cl,Mac.sel(c"stream:didOutputSampleBuffer:ofType:"),Mac.implementation(data),c"v@:@@q")
+    let _ = Mac.method(cl,Mac.sel(c"stream:didStopWithError:"),Mac.delegate(failure),c"v@:@@")
+    Mac.register(cl)
+    cl
+}
+
+priv fn connect(box:u64,content:u64,receiver:u64,mic:bool) -> u64 needs { Mac,objc.BlockRuntime,objc.MainQueueSys } {
+    let display = get(get(content,c"displays"),c"firstObject")
+    if display == 0 { publish(box,"failure",ns("No active display.")); return 0 }
+    let filter = auto(Mac.two(get(Mac.cls(c"SCContentFilter"),c"alloc"),Mac.sel(c"initWithDisplay:excludingWindows:"),display,get(Mac.cls(c"NSArray"),c"array")))
+    let config = auto(make(c"SCStreamConfiguration"))
+    set(config,c"setCapturesAudio:",1)
+    set(config,c"setCaptureMicrophone:",if mic { 1 } else { 0 })
+    set(config,c"setExcludesCurrentProcessAudio:",1)
+    set(config,c"setSampleRate:",16000)
+    set(config,c"setChannelCount:",1)
+    set(config,c"setWidth:",2)
+    set(config,c"setHeight:",2)
+    Mac.stamp(config,Mac.sel(c"setMinimumFrameInterval:"),Stamp { value:1,scale:1,flags:1,epoch:0 })
+    let stream = Mac.three(get(Mac.cls(c"SCStream"),c"alloc"),Mac.sel(c"initWithFilter:configuration:delegate:"),filter,config,receiver)
+    let err:u64 = 0
+    let q = objc.MainQueueSys.main_queue_ptr().raw()
+    for kind in 1..=2 {
+        if kind == 2 && !mic { continue }
+        if Mac.output(stream,Mac.sel(c"addStreamOutput:type:sampleHandlerQueue:error:"),receiver,kind,q,mut err) == 0 {
+            publish(box,"failure",ns("Cannot attach audio stream."))
+            drop_ref(stream)
+            return 0
+        }
+    }
+    finish(box,stream,false)
+    stream
+}

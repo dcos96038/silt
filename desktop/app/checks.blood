@@ -1,0 +1,64 @@
+namespace desktop
+priv fn snapshot(win:u64,path:str) needs { Mac } {
+    let view = get(win,c"contentView")
+    let frame = Mac.frame(view,Mac.sel(c"bounds"))
+    let rep = Mac.rect(view,Mac.sel(c"bitmapImageRepForCachingDisplayInRect:"),frame)
+    Mac.bitmap(view,Mac.sel(c"cacheDisplayInRect:toBitmapImageRep:"),frame,rep)
+    let png = Mac.two(rep,Mac.sel(c"representationUsingType:properties:"),4,get(Mac.cls(c"NSDictionary"),c"dictionary"))
+    let _ = Mac.two(png,Mac.sel(c"writeToFile:atomically:"),ns(path),1)
+}
+
+// Feed decoded sample buffers through the same delegate as ScreenCaptureKit.
+// This diagnostic does not ask for permissions or open the user's devices.
+priv fn replay(b:Book,path:str) -> bool needs { Mac } {
+    let pool = Mac.pool()
+    defer Mac.drain(pool)
+    let asset = Mac.two(Mac.cls(c"AVURLAsset"),Mac.sel(c"URLAssetWithURL:options:"),url(path),0)
+    let err:u64 = 0
+    let reader = auto(Mac.reader(get(Mac.cls(c"AVAssetReader"),c"alloc"),Mac.sel(c"initWithAsset:error:"),asset,mut err))
+    let track = get(call(asset,c"tracksWithMediaType:",ns("soun")),c"firstObject")
+    if track == 0 || reader == 0 { return false }
+    let output = auto(Mac.two(get(Mac.cls(c"AVAssetReaderTrackOutput"),c"alloc"),Mac.sel(c"initWithTrack:outputSettings:"),track,0))
+    set(reader,c"addOutput:",output)
+    if get(reader,c"startReading") == 0 { return false }
+    let receiver = get(b.receiver_class,c"new")
+    defer drop_ref(receiver)
+    let box = make(c"NSMutableDictionary")
+    defer drop_ref(box)
+    store(box,"folder",ns(b.selected))
+    Mac.attach(receiver,Mac.sel(c"siltAudioContext"),box,1)
+    let sel = Mac.sel(c"stream:didOutputSampleBuffer:ofType:")
+    while true {
+        let sample = get(output,c"copyNextSampleBuffer")
+        if sample == 0 { break }
+        let _ = Mac.three(receiver,sel,0,sample,1)
+        let _ = Mac.three(receiver,sel,0,sample,2)
+        Mac.cf_release(sample)
+        if take(box,"failure") != 0 { return false }
+    }
+    get(reader,c"status") == 2 && value(box,"system") != 0 && value(box,"mic") != 0
+}
+priv fn smoke(mut b:Book,app:u64,path:str) -> u8 needs { Mac,std.sys.Fs,std.sys.Stdio } fails { std.sys.IoError } {
+    create(mut b)?
+    if !replay(b,path) { return 5 }
+    std.sys.Stdio.write_out("Audio delegate passed\n")?
+    set(value(b.ui,"lang"),c"selectItemAtIndex:",1)
+    for summary in [false,true] {
+        if summary { b.tab = 2; refresh(b); layout(mut b) }
+        launch(mut b,summary)?
+        if b.job == 0 { return 6 }
+        while get(b.job,c"isRunning") != 0 {
+            let pool = Mac.pool()
+            defer Mac.drain(pool)
+            pump(app)
+        }
+        complete_job(mut b)?
+        if !b.error.is_empty() { std.sys.Stdio.write_out(b.error)?; return 7 }
+        let visible = read(get(value(b.ui,"reader"),c"string"))
+        if visible.is_empty() || (summary && visible.contains("No summary yet")) { return 10 }
+        std.sys.Stdio.write_out(visible)?
+        if !b.transcript.contains("] Me  ") || !b.transcript.contains("] System  ") || has_audio(b.selected) { return 8 }
+    }
+    if b.summary.is_empty() { return 9 }
+    0
+}

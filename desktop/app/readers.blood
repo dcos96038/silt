@@ -1,0 +1,109 @@
+namespace desktop
+
+priv struct Row {
+    who:str = "",
+    time:str = "",
+    seconds:u64 = 0,
+    body:str = "",
+    heading:bool = false,
+    bullet:bool = false,
+}
+
+priv fn parse_time(t:str) -> u64 {
+    let parts = t.split(":")
+    if parts.len() != 3 { return std.u64.MAX }
+    let h = std.num.parse_u64(parts[0]) ?? 100000
+    let m = std.num.parse_u64(parts[1]) ?? 60
+    let s = std.num.parse_u64(parts[2]) ?? 60
+    if h >= 100000 || m >= 60 || s >= 60 { return std.u64.MAX }
+    h * 3600 + m * 60 + s
+}
+priv fn clock(n:u64) -> str {
+    let min = n / 60 % 60
+    let sec = n % 60
+    let text = if n >= 3600 { "${n / 3600}:" } else { "" }
+    if min < 10 { text.push("0") }
+    text.push("$min:")
+    if sec < 10 { text.push("0") }
+    text.push("$sec")
+    text
+}
+priv fn passage(line:str) -> Row {
+    let plain = Row { body:line.clone() }
+    let end = line.find("] ") ?? 0
+    if !line.starts_with("[") || end < 13 { return plain }
+    let stamp = line[1..end].clone().split(",")
+    if stamp.len() != 2 { return plain }
+    let n = parse_time(stamp[0])
+    if n == std.u64.MAX { return plain }
+    let rest = line[end+2..line.len()].clone()
+    let space = rest.find(" ") ?? 0
+    if space == 0 { return plain }
+    let who = rest[0..space].clone()
+    if who != "System" && who != "Me" { return plain }
+    Row { who:who.clone(),seconds:n,time:clock(n),body:rest[space..rest.len()].clone().trim() }
+}
+priv fn passages(text:str) -> Vec<Row> {
+    let result = Vec.new<Row>()
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.is_empty() { continue }
+        let row = passage(line)
+        if !result.is_empty() && !row.who.is_empty() {
+            let i = result.len() - 1
+            let last = result[i]
+            if last.who == row.who && row.seconds >= last.seconds && row.seconds < last.seconds + 30 && last.body.len() + row.body.len() < 420 {
+                result[i].body.push(" ")
+                result[i].body.push(row.body)
+                continue
+            }
+        }
+        result.push(move row)
+    }
+    result
+}
+priv fn copy_passages(rows:Vec<Row>,times:bool) -> str {
+    let parts = Vec.new<str>()
+    for row in rows {
+        let s = row.who.clone()
+        if !s.is_empty() {
+            if times { s.push(" · ${row.time}") }
+            s.push("\n")
+        }
+        s.push(row.body)
+        parts.push(move s)
+    }
+    std.text.join(parts,"\n\n")
+}
+priv fn summary_lines(text:str) -> Vec<Row> {
+    let result = Vec.new<Row>()
+    for raw in text.lines() {
+        let s = raw.trim()
+        if s.is_empty() || s == "---" || s == "***" { continue }
+        let hash = s.find(" ") ?? 0
+        if hash > 0 && hash <= 6 && s[0..hash].clone().replace("#","").is_empty() {
+            result.push(Row { heading:true, body:s[hash..s.len()].clone().trim() })
+        } else if s.len() > 4 && s.starts_with("**") && (s.ends_with("**") || s.ends_with("**:")) {
+            result.push(Row { heading:true,body:s.replace("**","") })
+        } else if s.starts_with("- ") || s.starts_with("* ") || s.starts_with("+ ") || s.starts_with("• ") {
+            result.push(Row { bullet:true,body:s[hash..s.len()].clone().trim() })
+        } else { result.push(Row { body:s.clone() }) }
+    }
+    result
+}
+test "timestamps, grouping and unformatted lines" {
+    let rows = passages("[00:00:05,000] Me  ¿Cuándo salimos?\n\n[00:00:09,456] Me  ¿Mañana?\n[00:00:10,012] System  Sí.\n[00:00:40,012] System  A las ocho.\n[01:03:04,900] Me  Perfecto.\nUnformatted text")
+    assert rows.len() == 5
+    assert rows[0].body == "¿Cuándo salimos? ¿Mañana?"
+    assert rows[3].time == "1:03:04"
+    assert copy_passages(rows,true).starts_with("Me · 00:05\n")
+    assert copy_passages(rows,false).contains("System\nSí.")
+    assert passages("").is_empty()
+}
+test "old and new summaries" {
+    let rows = summary_lines("Resumen de **hoy**.\n## Decisiones\n- Publicar el viernes.\n**Tareas:**\n*   Ana revisará el manual.")
+    assert rows.len() == 5
+    assert rows[1].heading && rows[3].heading
+    assert rows[2].bullet && rows[4].body == "Ana revisará el manual."
+    assert summary_lines(" \n").is_empty()
+}

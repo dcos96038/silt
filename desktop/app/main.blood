@@ -1,0 +1,195 @@
+namespace desktop
+
+priv fn listen(mut b:Book) needs { Mac,std.sys.Fs,objc.BlockRuntime } fails { std.sys.IoError } {
+    if b.selected.is_empty() || b.pending || !b.transcript.is_empty() { create(mut b)? }
+    b.busy = "Requesting access…"
+    b.error = ""
+    b.box = make(c"NSMutableDictionary")
+    b.receiver = get(b.receiver_class,c"new")
+    Mac.attach(b.receiver,Mac.sel(c"siltAudioContext"),b.box,1)
+    store(b.box,"folder",ns(b.selected))
+    request(b.box,get(value(b.ui,"mic"),c"state") == 1)
+    layout(mut b)
+}
+priv fn end_audio(mut b:Book) needs { Mac,std.sys.Fs } {
+    Mac.attach(b.receiver,Mac.sel(c"siltAudioContext"),0,1)
+    drop_ref(b.stream)
+    drop_ref(b.receiver)
+    drop_ref(b.box)
+    b.stream = 0
+    b.receiver = 0
+    b.box = 0
+    b.recording = false
+    b.busy = ""
+    b.pending = has_audio(b.selected)
+    layout(mut b)
+}
+priv fn poll_audio(mut b:Book) needs { Mac,std.sys.Fs,objc.BlockRuntime,objc.MainQueueSys } fails { std.sys.IoError } {
+    let box = b.box
+    let failure = take(box,"failure")
+    if failure != 0 {
+        b.error = read(failure)
+        if b.stream != 0 && b.recording {
+            b.recording = false
+            b.busy = "Finishing audio…"
+            finish(box,b.stream,true)
+            layout(mut b)
+        } else { end_audio(mut b) }
+        return
+    }
+    if take(box,"allowed") != 0 { fetch(box) }
+    let content = take(box,"content")
+    if content != 0 {
+        b.stream = connect(box,content,b.receiver,get(value(b.ui,"mic"),c"state") == 1)
+    }
+    if take(box,"started") != 0 {
+        b.recording = true
+        b.started = now()
+        b.busy = ""
+        layout(mut b)
+    }
+    if take(box,"finished") != 0 {
+        end_audio(mut b)
+        if b.pending && b.error.is_empty() { launch(mut b,false)? }
+        else if !b.pending { b.error = "No audio received. Check screen and microphone permissions."; layout(mut b) }
+        return
+    }
+    if b.recording {
+        set(value(b.ui,"status"),c"setStringValue:",ns("●  Recording   ${clock((now()-b.started).to_u64())}"))
+        set(value(b.ui,"status"),c"setTextColor:",color(c"systemRedColor"))
+    } else { set(value(b.ui,"status"),c"setTextColor:",color(c"labelColor")) }
+}
+
+priv fn tick(mut b:Book) needs { Mac,std.sys.Fs,objc.BlockRuntime,objc.MainQueueSys } fails { std.sys.IoError } {
+    let u = b.ui
+    let frame = Mac.frame(get(b.win,c"contentView"),Mac.sel(c"bounds"))
+    if pressed(value(u,"toggle")) { b.sidebar = !b.sidebar; layout(mut b) }
+    if frame.w != b.width || frame.h != b.height { layout(mut b) }
+    if b.job != 0 && get(b.job,c"isRunning") == 0 { complete_job(mut b)? }
+    if b.box != 0 { poll_audio(mut b)? }
+    save(mut b)?
+    if pressed(value(u,"record")) && b.busy.is_empty() {
+        if b.recording {
+            b.busy = "Finishing audio…"
+            b.recording = false
+            finish(b.box,b.stream,true)
+            layout(mut b)
+        } else { listen(mut b)? }
+    }
+    if b.busy.is_empty() && !b.recording {
+        if pressed(value(u,"new")) { create(mut b)? }
+        for i in 0..b.buttons.len() {
+            if pressed(b.buttons[i]) {
+                let path = b.sessions[i].clone()
+                select(mut b,path)
+                break
+            }
+        }
+        if pressed(value(u,"retry")) && b.pending { launch(mut b,false)? }
+        if pressed(value(u,"generate")) && !b.transcript.is_empty() { launch(mut b,true)? }
+    }
+    if b.selected.is_empty() { return }
+    let tab = get(value(u,"tabs"),c"selectedSegment")
+    if tab != b.tab && tab < 3 {
+        b.tab = tab
+        refresh(b)
+        layout(mut b)
+    }
+    if pressed(value(u,"finder")) {
+        set(get(Mac.cls(c"NSWorkspace"),c"sharedWorkspace"),c"openURL:",url(b.selected))
+    }
+    let times = get(value(u,"times"),c"state")
+    let prefs = get(Mac.cls(c"NSUserDefaults"),c"standardUserDefaults")
+    let key = ns("showTranscriptTimes")
+    if call(prefs,c"boolForKey:",key) != times {
+        let _ = Mac.two(prefs,Mac.sel(c"setBool:forKey:"),times,key)
+        refresh(b)
+    }
+    if pressed(value(u,"copy")) {
+        let pb = get(Mac.cls(c"NSPasteboard"),c"generalPasteboard")
+        let _ = get(pb,c"clearContents")
+        let text = if b.tab == 1 { copy_passages(passages(b.transcript),times == 1) } else { b.summary.clone() }
+        let _ = Mac.two(pb,Mac.sel(c"setString:forType:"),ns(text),ns("public.utf8-plain-text"))
+        set(value(u,"copy"),c"setTitle:",ns("Copied"))
+        b.copied = now()+2.0
+    }
+    if b.copied > 0.0 && b.copied <= now() { b.copied = 0.0; layout(mut b) }
+}
+priv fn pump(app:u64) needs { Mac } {
+    let until = Mac.scalar(Mac.cls(c"NSDate"),Mac.sel(c"dateWithTimeIntervalSinceNow:"),0.05)
+    let event = Mac.four(app,Mac.sel(c"nextEventMatchingMask:untilDate:inMode:dequeue:"),std.u64.MAX,until,ns("kCFRunLoopDefaultMode"),1)
+    if event != 0 { set(app,c"sendEvent:",event) }
+    let _ = get(app,c"updateWindows")
+}
+pub fn main() -> u8 needs { std.sys.Fs,std.sys.Env,std.sys.Stdio } fails { std.sys.IoError } {
+    provide { Mac,objc.BlockSys,objc.DarwinBlockRuntime,objc.MainQueueSys } {
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        let _ = Mac.mask(63)
+        let args = std.os.args()
+        let testing = args.len() >= 1 && (args[0] == "--check-ui" || args[0] == "--smoke")
+        let home = std.sys.Env.var("HOME") ?? ""
+        if home.is_empty() { return 1 }
+        let root = if testing { "/tmp/silt-check-${uuid()}" } else { "$home/Library/Application Support/Silt" }
+        std.sys.Fs.make_dir_all(root)?
+        let app = get(Mac.cls(c"NSApplication"),c"sharedApplication")
+        set(app,c"setActivationPolicy:",0)
+        menu(app)
+        let ui = make(c"NSMutableDictionary")
+        let win = window(app,ui)
+        let bundle = read(get(get(Mac.cls(c"NSBundle"),c"mainBundle"),c"bundlePath"))
+        let b = Book { root:root.clone(),bundle:"$bundle/Contents",win:win,ui:ui,receiver_class:register_receiver() }
+        history(mut b)?
+        if !b.sessions.is_empty() {
+            let path = b.sessions[0].clone()
+            select(mut b,path)
+        }
+        let _ = get(app,c"finishLaunching")
+        set(win,c"makeKeyAndOrderFront:",0)
+        if !testing { set(app,c"activateIgnoringOtherApps:",1) }
+        if testing {
+            let result = if args.len() == 2 && args[0] == "--smoke" { smoke(mut b,app,args[1])? } else { check_ui(mut b,app)? }
+            std.sys.Fs.remove_tree(root)?
+            return result
+        }
+        while get(win,c"isVisible") != 0 || get(win,c"isMiniaturized") != 0 || get(app,c"isHidden") != 0 || b.recording || !b.busy.is_empty() {
+            let p = Mac.pool()
+            defer Mac.drain(p)
+            pump(app)
+            if get(win,c"isVisible") == 0 && get(win,c"isMiniaturized") == 0 && get(app,c"isHidden") == 0 && b.recording { set(value(ui,"record"),c"setState:",1) }
+            tick(mut b) catch { std.sys.IoError { .. } => {
+                b.error = "Cannot access meeting files. Check disk space and permissions."
+                layout(mut b)
+            } }
+        }
+        0
+    }
+}
+priv fn check_ui(mut b:Book,app:u64) -> u8 needs { Mac,std.sys.Fs,std.sys.Stdio,objc.BlockRuntime,objc.MainQueueSys } fails { std.sys.IoError } {
+    let u = b.ui
+    if !b.sessions.is_empty() { return 11 }
+    set(value(u,"new"),c"performClick:",0)
+    tick(mut b)?
+    if b.selected.is_empty() { return 2 }
+    set(value(u,"notes"),c"setString:",ns("Prueba de notas"))
+    tick(mut b)?
+    let saved = b.selected.clone()
+    if load_text("$saved/Notes.md") != "Prueba de notas" { return 3 }
+    create(mut b)?
+    if b.sessions.len() != 2 || !b.notes.is_empty() { return 12 }
+    select(mut b,saved)
+    if read(get(value(u,"notes"),c"string")) != "Prueba de notas" { return 13 }
+    b.transcript = "[00:00:02,010] Me  ¿Cómo viene la prueba de la aplicación?\n[00:00:06,230] Me  Me interesa saber si podemos lanzar esta semana.\n[00:00:11,100] System  Ya probamos la grabación y el resumen. Falta revisar el diseño en las ventanas chicas.\n[00:01:00,000] Me  Perfecto. Lo reviso esta tarde y les aviso."
+    b.summary = "El equipo acordó publicar la aplicación el viernes.\n## Decisiones\n- Publicar el viernes.\n## Tareas\n- **Ana** revisará el manual mañana."
+    for tab in 1..=2 {
+        set(value(u,"tabs"),c"setSelectedSegment:",tab)
+        tick(mut b)?
+        pump(app)
+        snapshot(b.win,"${b.root}/tab-$tab.png")
+        let text = read(get(value(u,"reader"),c"string"))
+        std.sys.Stdio.write_out("$tab: $text\n")?
+        if tab == 1 && !text.contains("¿Cómo viene") { return 4 }
+        if tab == 2 && !text.contains("Ana revisará") { return 5 }
+    }
+    0
+}

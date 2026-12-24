@@ -1,0 +1,92 @@
+namespace desktop
+
+priv extern service Mac {
+    fn cls(n: std.ffi.CStr) -> u64 = "objc_getClass"
+    fn sel(n: std.ffi.CStr) -> u64 = "sel_registerName"
+    fn get(o: u64, s: u64) -> u64 = "objc_msgSend"
+    fn put(o: u64, s: u64, v: u64) -> u64 = "objc_msgSend"
+    fn string(o: u64, s: u64, v: std.ffi.CStr) -> u64 = "objc_msgSend"
+    fn utf(o: u64, s: u64) -> std.ffi.CStr = "objc_msgSend"
+    fn two(o:u64,s:u64,a:u64,b:u64) -> u64 = "objc_msgSend"
+    fn three(o:u64,s:u64,a:u64,b:u64,d:u64) -> u64 = "objc_msgSend"
+    fn four(o:u64,s:u64,a:u64,b:u64,d:u64,e:u64) -> u64 = "objc_msgSend"
+    fn scalar_segment(o:u64,s:u64,v:f64,i:u64) -> u64 = "objc_msgSend"
+    fn scalar(o:u64,s:u64,a:f64) -> u64 = "objc_msgSend"
+    fn number(o:u64,s:u64) -> f64 = "objc_msgSend"
+    fn frame(o:u64,s:u64) -> Rect = "objc_msgSend"
+    fn rect(o:u64,s:u64,move r:Rect) -> u64 = "objc_msgSend"
+    fn stamp(o:u64,s:u64,move t:Stamp) = "objc_msgSend"
+    fn range(o:u64,s:u64,move r:Span) = "objc_msgSend"
+    fn size_read(o:u64,s:u64,v:u64) -> Size = "objc_msgSend"
+    fn size(o:u64,s:u64,move r:Size) -> u64 = "objc_msgSend"
+    fn window(o:u64,s:u64,move r:Rect,a:u64,b:u64,d:u64) -> u64 = "objc_msgSend"
+    fn add_attr(o:u64,s:u64,k:u64,v:u64,move r:Span) = "objc_msgSend"
+    fn pool() -> u64 = "objc_autoreleasePoolPush"
+    fn drain(p:u64) = "objc_autoreleasePoolPop"
+    fn mask(n:u16) -> u16 = "umask"
+    fn alloc_class(base:u64,n:std.ffi.CStr,z:u64) -> u64 = "objc_allocateClassPair"
+    fn register(cl:u64) = "objc_registerClassPair"
+    fn method(cl:u64,sel:u64,imp:u64,types:std.ffi.CStr) -> u8 = "class_addMethod"
+    fn proto(n:std.ffi.CStr) -> u64 = "objc_getProtocol"
+    fn conform(cl:u64,p:u64) -> u8 = "class_addProtocol"
+    @objc_block("repeatable") fn callback(f: (u64,u64,u64,u64) -> ()) -> objc.ObjcBlock<fn(u64,u64,u64,u64) -> ()>
+    fn implementation(b:objc.ObjcBlock<fn(u64,u64,u64,u64) -> ()>) -> u64 = "imp_implementationWithBlock"
+    @objc_block("repeatable") fn pair(f:(u64,u64) -> ()) -> objc.ObjcBlock<fn(u64,u64) -> ()>
+    @objc_block("repeatable") fn single(f:u64 -> ()) -> objc.ObjcBlock<fn(u64) -> ()>
+    fn content(o:u64,s:u64,a:u64,b:u64,cb:objc.ObjcBlock<fn(u64,u64) -> ()>) = "objc_msgSend"
+    fn complete(o:u64,s:u64,cb:objc.ObjcBlock<fn(u64) -> ()>) = "objc_msgSend"
+    fn lock(o:u64) -> i32 = "objc_sync_enter"
+    fn unlock(o:u64) -> i32 = "objc_sync_exit"
+    fn delegate(b:objc.ObjcBlock<fn(u64,u64,u64) -> ()>) -> u64 = "imp_implementationWithBlock"
+    @objc_block("repeatable") fn failure(f:(u64,u64,u64) -> ()) -> objc.ObjcBlock<fn(u64,u64,u64) -> ()>
+    @objc_block("repeatable") fn permission(f:u8 -> ()) -> objc.ObjcBlock<fn(u8) -> ()>
+    fn request(o:u64,s:u64,k:u64,cb:objc.ObjcBlock<fn(u8) -> ()>) = "objc_msgSend"
+    fn attach(o:u64,key:u64,v:u64,policy:u64) = "objc_setAssociatedObject"
+    fn attached(o:u64,key:u64) -> u64 = "objc_getAssociatedObject"
+    fn copy_word(mut dst:u64,src:u64,bytes:u64) -> u64 = "memcpy"
+    fn clear_pcm(data:u64,zero:i32,bytes:u64) -> u64 = "memset"
+    fn samples(buf:u64) -> u64 = "CMSampleBufferGetNumSamples"
+    fn format(buf:u64) -> u64 = "CMSampleBufferGetFormatDescription"
+    fn pcm(buf:u64,offset:i32,count:i32,abl:u64) -> i32 = "CMSampleBufferCopyPCMDataIntoAudioBufferList"
+    fn pts(buf:u64) -> Stamp = "CMSampleBufferGetPresentationTimeStamp"
+    fn seconds(move pts:Stamp) -> f64 = "CMTimeGetSeconds"
+    fn bitmap(o:u64,s:u64,move r:Rect,rep:u64) = "objc_msgSend"
+    fn reader(o:u64,s:u64,a:u64,mut err:u64) -> u64 = "objc_msgSend"
+    fn cf_release(o:u64) = "CFRelease"
+    fn launch(o:u64,s:u64,mut err:u64) -> u8 = "objc_msgSend"
+    fn write(o:u64,s:u64,b:u64,mut err:u64) -> u8 = "objc_msgSend"
+    fn file(o:u64,s:u64,url:u64,settings:u64,format:u64,interleaved:u8,mut err:u64) -> u64 = "objc_msgSend"
+    fn output(o:u64,s:u64,target:u64,kind:u64,q:u64,mut err:u64) -> u8 = "objc_msgSend"
+}
+
+priv fn ns(value: str) -> u64 needs { Mac } {
+    provide { std.mem.Arena } {
+        Mac.string(Mac.cls(c"NSString"), Mac.sel(c"stringWithUTF8String:"), std.ffi.CStr.from_str(value) ?? c"")
+    }
+}
+priv fn read(o: u64) -> str needs { Mac } {
+    if o == 0 { return "" }
+    Mac.utf(o, Mac.sel(c"UTF8String")).to_str() ?? ""
+}
+@derive(Copy) @repr(C) priv struct Rect { x:f64,y:f64,w:f64,h:f64 }
+@derive(Copy) @repr(C) priv struct Size { w:f64,h:f64 }
+@derive(Copy) @repr(C) priv struct Span { pos:u64,len:u64 }
+@derive(Copy) @repr(C) priv struct Stamp { value:i64,scale:i32,flags:u32,epoch:i64 }
+
+priv fn get(o:u64,s:std.ffi.CStr) -> u64 needs { Mac } { Mac.get(o,Mac.sel(s)) }
+priv fn call(o:u64,s:std.ffi.CStr,v:u64) -> u64 needs { Mac } { Mac.put(o,Mac.sel(s),v) }
+priv fn set(o:u64,s:std.ffi.CStr,v:u64) needs { Mac } { let _ = call(o,s,v) }
+priv fn make(name:std.ffi.CStr) -> u64 needs { Mac } { get(Mac.cls(name),c"new") }
+priv fn drop_ref(o:u64) needs { Mac } { let _ = get(o,c"release") }
+priv fn auto(o:u64) -> u64 needs { Mac } { get(o,c"autorelease") }
+priv fn rect(x:f64,y:f64,w:f64,h:f64) -> Rect { Rect { x:x,y:y,w:w,h:h } }
+priv fn place(o:u64,x:f64,y:f64,w:f64,h:f64) needs { Mac } {
+    let _ = Mac.rect(o,Mac.sel(c"setFrame:"),rect(x,y,w,h))
+}
+priv fn value(o:u64,k:str) -> u64 needs { Mac } { call(o,c"objectForKey:",ns(k)) }
+priv fn store(o:u64,k:str,v:u64) needs { Mac } {
+    if v == 0 { set(o,c"removeObjectForKey:",ns(k)) }
+    else { let _ = Mac.two(o,Mac.sel(c"setObject:forKey:"),v,ns(k)) }
+}
+priv fn url(path:str) -> u64 needs { Mac } { call(Mac.cls(c"NSURL"),c"fileURLWithPath:",ns(path)) }
+priv fn now() -> f64 needs { Mac } { Mac.number(Mac.cls(c"NSDate"),Mac.sel(c"timeIntervalSinceReferenceDate")) }

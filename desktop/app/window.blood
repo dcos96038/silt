@@ -1,0 +1,212 @@
+namespace desktop
+
+priv struct Book {
+    root:str,
+    bundle:str,
+    win:u64,
+    ui:u64,
+    receiver_class:u64,
+    sessions:Vec<str> = [],
+    buttons:Vec<u64> = [],
+    selected:str = "",
+    title:str = "",
+    notes:str = "",
+    transcript:str = "",
+    summary:str = "",
+    tab:u64 = 0,
+    busy:str = "",
+    error:str = "",
+    box:u64 = 0,
+    receiver:u64 = 0,
+    stream:u64 = 0,
+    recording:bool = false,
+    started:f64 = 0.0,
+    job:u64 = 0,
+    work:str = "",
+    copied:f64 = 0.0,
+    width:f64 = 0.0,
+    height:f64 = 0.0,
+    sidebar:bool = true,
+    pending:bool = false,
+}
+priv fn window(app:u64,ui:u64) -> u64 needs { Mac } {
+    let win = Mac.window(get(Mac.cls(c"NSWindow"),c"alloc"),Mac.sel(c"initWithContentRect:styleMask:backing:defer:"),rect(0.0,0.0,1020.0,664.0),15,2,0)
+    set(win,c"setReleasedWhenClosed:",0)
+    set(win,c"setTitle:",ns("Silt"))
+    let _ = Mac.size(win,Mac.sel(c"setContentMinSize:"),Size { w:860.0,h:510.0 })
+    let _ = get(win,c"center")
+    let root = get(win,c"contentView")
+    let side = add(root,c"NSVisualEffectView")
+    store(ui,"side",side)
+    set(side,c"setMaterial:",7)
+    store(ui,"meetings",label(side,"Meetings",17.0,true))
+    let plus = button(side,"New meeting")
+    icon(plus,"square.and.pencil")
+    store(ui,"new",plus)
+    let list = auto(make(c"NSView"))
+    store(ui,"list",list)
+    store(ui,"history",scroll(side,list))
+    store(ui,"local",label(side,"Stored on this Mac",11.0,false))
+    let panel = add(root,c"NSBox")
+    set(panel,c"setBoxType:",4)
+    set(panel,c"setTitlePosition:",0)
+    set(panel,c"setBorderType:",0)
+    let _ = Mac.size(panel,Mac.sel(c"setContentViewMargins:"),Size { w:0.0,h:0.0 })
+    set(panel,c"setFillColor:",color(c"windowBackgroundColor"))
+    store(ui,"panel",panel)
+    for key in ["line","bottom","edge"] {
+        let line = add(panel,c"NSBox")
+        set(line,c"setBoxType:",2)
+        store(ui,key,line)
+    }
+    let toggle = button(panel,"")
+    icon(toggle,"sidebar.left")
+    set(toggle,c"setImagePosition:",1)
+    set(toggle,c"setToolTip:",ns("Toggle sidebar"))
+    store(ui,"toggle",toggle)
+    store(ui,"micLabel",label(panel,"Microphone",13.0,false))
+    let mic = add(panel,c"NSSwitch")
+    set(mic,c"setState:",1)
+    store(ui,"mic",mic)
+    let lang = add(panel,c"NSPopUpButton")
+    for name in ["Spanish","English","Auto"] { set(lang,c"addItemWithTitle:",ns(name)) }
+    store(ui,"lang",lang)
+    let record = button(panel,"Record meeting")
+    set(record,c"setBordered:",0)
+    set(record,c"setWantsLayer:",1)
+    let _ = Mac.scalar(get(record,c"layer"),Mac.sel(c"setCornerRadius:"),15.0)
+    icon(record,"record.circle")
+    store(ui,"record",record)
+    store(ui,"retry",button(panel,"Retry"))
+    store(ui,"status",label(panel,"",14.0,true))
+    store(ui,"error",label(panel,"",12.0,false))
+    set(value(ui,"error"),c"setTextColor:",color(c"systemOrangeColor"))
+    let title = add(panel,c"NSTextField")
+    set(title,c"setBordered:",0)
+    set(title,c"setDrawsBackground:",0)
+    set(title,c"setPlaceholderString:",ns("Untitled meeting"))
+    set(title,c"setFont:",font(26.0,true))
+    set(title,c"setUsesSingleLineMode:",1)
+    store(ui,"title",title)
+    let tabs = add(panel,c"NSSegmentedControl")
+    set(tabs,c"setSegmentCount:",3)
+    let names = ["Notes","Transcript","Summary"]
+    for i in 0..3 { let _ = Mac.two(tabs,Mac.sel(c"setLabel:forSegment:"),ns(names[i]),i) }
+    set(tabs,c"setSelectedSegment:",0)
+    store(ui,"tabs",tabs)
+    let notes = editor(true)
+    let reader = editor(false)
+    store(ui,"notes",notes)
+    store(ui,"reader",reader)
+    store(ui,"edit",scroll(panel,notes))
+    store(ui,"read",scroll(panel,reader))
+    store(ui,"timeLabel",label(panel,"Timestamps",12.0,false))
+    let times = add(panel,c"NSSwitch")
+    let prefs = get(Mac.cls(c"NSUserDefaults"),c"standardUserDefaults")
+    let key = ns("showTranscriptTimes")
+    if call(prefs,c"objectForKey:",key) == 0 || call(prefs,c"boolForKey:",key) == 1 { set(times,c"setState:",1) }
+    store(ui,"times",times)
+    store(ui,"generate",button(panel,"Summarize on device"))
+    store(ui,"copy",button(panel,"Copy transcript"))
+    icon(value(ui,"copy"),"doc.on.doc")
+    store(ui,"finder",button(panel,"Show files in Finder"))
+    set(value(ui,"finder"),c"setBordered:",0)
+    set(value(ui,"finder"),c"setAlignment:",0)
+    set(value(ui,"finder"),c"setContentTintColor:",color(c"linkColor"))
+    store(ui,"warning",label(panel,"AI drafts can contain mistakes. Check against the transcript.",11.0,false))
+    store(ui,"consent",label(panel,"Recording captures all system audio. Get consent first. Audio is deleted after transcription succeeds.",11.0,false))
+    for key2 in ["warning","consent","local"] { set(value(ui,key2),c"setTextColor:",color(c"secondaryLabelColor")) }
+    store(ui,"welcome",label(panel,"Your private notebook",23.0,true))
+    store(ui,"intro",label(panel,"Record a meeting or start with notes. Whisper transcribes audio on this Mac when you stop.",14.0,false))
+    set(value(ui,"intro"),c"setTextColor:",color(c"secondaryLabelColor"))
+    set(value(ui,"intro"),c"setLineBreakMode:",0)
+    for k in ["intro","welcome"] { set(value(ui,k),c"setAlignment:",1) }
+    let image = add(panel,c"NSImageView")
+    set(image,c"setImage:",Mac.two(Mac.cls(c"NSImage"),Mac.sel(c"imageWithSystemSymbolName:accessibilityDescription:"),ns("waveform.and.mic"),0))
+    set(image,c"setContentTintColor:",color(c"systemTealColor"))
+    set(image,c"setImageScaling:",3)
+    store(ui,"logo",image)
+    win
+}
+
+priv fn layout(mut b:Book) needs { Mac } {
+    let frame = Mac.frame(get(b.win,c"contentView"),Mac.sel(c"bounds"))
+    b.width = frame.w
+    b.height = frame.h
+    let u = b.ui
+    let left = if b.sidebar { 230.0 } else { 0.0 }
+    let h = frame.h
+    let w = frame.w - left
+    let active = !b.selected.is_empty()
+    let idle = !b.recording && b.busy.is_empty()
+    let mid = w / 2.0
+    let y = if b.error.is_empty() { h - 123.0 } else { h - 148.0 }
+    show(value(u,"side"),b.sidebar)
+    place(value(u,"side"),0.0,0.0,left,h)
+    place(value(u,"meetings"),16.0,h-43.0,198.0,23.0)
+    place(value(u,"new"),12.0,h-90.0,206.0,36.0)
+    place(value(u,"history"),0.0,46.0,230.0,h-150.0)
+    let list_h = std.num.max(h-150.0,b.buttons.len().to_f64()*56.0)
+    place(value(u,"list"),0.0,0.0,230.0,list_h)
+    for i in 0..b.buttons.len() {
+        place(b.buttons[i],8.0,list_h-54.0-i.to_f64()*56.0,214.0,52.0)
+        enable(b.buttons[i],idle)
+    }
+    enable(value(u,"new"),idle)
+    place(value(u,"local"),16.0,15.0,200.0,18.0)
+    place(value(u,"panel"),left,0.0,w,h)
+    place(value(u,"edge"),0.0,0.0,1.0,h)
+    place(value(u,"toggle"),18.0,h-54.0,42.0,36.0)
+    place(value(u,"micLabel"),71.0,h-47.0,82.0,20.0)
+    place(value(u,"mic"),155.0,h-51.0,50.0,29.0)
+    place(value(u,"lang"),212.0,h-51.0,105.0,29.0)
+    place(value(u,"status"),74.0,h-49.0,w-290.0,23.0)
+    place(value(u,"record"),w-193.0,h-51.0,169.0,30.0)
+    place(value(u,"retry"),w-293.0,h-56.0,86.0,39.0)
+    place(value(u,"line"),24.0,h-74.0,w-48.0,1.0)
+    place(value(u,"error"),24.0,h-99.0,w-48.0,20.0)
+    set(value(u,"error"),c"setStringValue:",ns(b.error))
+    set(value(u,"error"),c"setToolTip:",ns(b.error))
+    set(value(u,"status"),c"setStringValue:",ns(b.busy))
+    show(value(u,"status"),!idle)
+    show(value(u,"retry"),idle && b.pending)
+    for k in ["mic","micLabel","lang"] { show(value(u,k),idle) }
+    let rec = value(u,"record")
+    enable(rec,b.busy.is_empty())
+    set(rec,c"setTitle:",ns(if b.recording { "Stop & transcribe" } else { "Record meeting" }))
+    icon(rec,if b.recording { "stop.fill" } else { "record.circle" })
+    let tint = if b.recording { color(c"systemRedColor") } else { color(c"systemTealColor") }
+    set(get(rec,c"layer"),c"setBackgroundColor:",get(tint,c"CGColor"))
+    set(rec,c"setContentTintColor:",color(c"blackColor"))
+    set(rec,c"setBezelColor:",if b.recording { color(c"systemRedColor") } else { color(c"systemTealColor") })
+    for k in ["welcome","intro","logo"] { show(value(u,k),!active) }
+    place(value(u,"welcome"),mid-200.0,h/2.0-14.0,400.0,32.0)
+    place(value(u,"intro"),mid-175.0,h/2.0-87.0,350.0,62.0)
+    place(value(u,"logo"),mid-26.0,h/2.0+30.0,52.0,50.0)
+    for k in ["tabs","title","finder"] { show(value(u,k),active) }
+    place(value(u,"title"),24.0,y,w-48.0,36.0)
+    place(value(u,"tabs"),24.0,y-44.0,w-48.0,28.0)
+    for i in 0..3 { let _ = Mac.scalar_segment(value(u,"tabs"),Mac.sel(c"setWidth:forSegment:"),(w-72.0)/3.0,i) }
+    let summary = b.tab == 2
+    show(value(u,"edit"),active && b.tab == 0)
+    show(value(u,"read"),active && b.tab != 0)
+    for k in ["times","timeLabel"] { show(value(u,k),active && b.tab == 1) }
+    show(value(u,"generate"),active && summary)
+    show(value(u,"warning"),active && summary && !b.summary.is_empty())
+    show(value(u,"copy"),active && ((summary && !b.summary.is_empty()) || (b.tab == 1 && !b.transcript.is_empty())))
+    set(value(u,"generate"),c"setTitle:",ns(if b.summary.is_empty() { "Summarize on device" } else { "Regenerate" }))
+    enable(value(u,"generate"),idle && !b.transcript.is_empty())
+    set(value(u,"copy"),c"setTitle:",ns(if summary { "Copy summary" } else { "Copy transcript" }))
+    place(value(u,"timeLabel"),24.0,y-84.0,84.0,20.0)
+    place(value(u,"times"),108.0,y-89.0,50.0,30.0)
+    place(value(u,"generate"),18.0,y-93.0,194.0,36.0)
+    place(value(u,"copy"),w-194.0,y-93.0,174.0,36.0)
+    place(value(u,"edit"),24.0,105.0,w-48.0,y-166.0)
+    let margin = std.num.max(24.0,mid-360.0)
+    let base = if summary { 130.0 } else { 105.0 }
+    place(value(u,"read"),margin,base,w-margin*2.0,y-105.0-base)
+    place(value(u,"warning"),24.0,103.0,w-48.0,20.0)
+    place(value(u,"finder"),18.0,62.0,180.0,34.0)
+    place(value(u,"bottom"),24.0,51.0,w-48.0,1.0)
+    place(value(u,"consent"),24.0,14.0,w-48.0,20.0)
+}

@@ -1,0 +1,154 @@
+namespace desktop
+
+priv fn font(size:f64,bold:bool) -> u64 needs { Mac } {
+    let sel = if bold { Mac.sel(c"boldSystemFontOfSize:") } else { Mac.sel(c"systemFontOfSize:") }
+    Mac.scalar(Mac.cls(c"NSFont"),sel,size)
+}
+priv fn color(name:std.ffi.CStr) -> u64 needs { Mac } { get(Mac.cls(c"NSColor"),name) }
+priv fn label(parent:u64,title:str,sz:f64,bold:bool) -> u64 needs { Mac } {
+    let el = call(Mac.cls(c"NSTextField"),c"labelWithString:",ns(title))
+    set(el,c"setFont:",font(sz,bold))
+    set(parent,c"addSubview:",el)
+    el
+}
+priv fn show(el:u64,on:bool) needs { Mac } { set(el,c"setHidden:",if on { 0 } else { 1 }) }
+priv fn enable(el:u64,on:bool) needs { Mac } { set(el,c"setEnabled:",if on { 1 } else { 0 }) }
+priv fn add(parent:u64,name:std.ffi.CStr) -> u64 needs { Mac } {
+    let el = auto(make(name))
+    set(parent,c"addSubview:",el)
+    el
+}
+priv fn button(parent:u64,title:str) -> u64 needs { Mac } {
+    let el = add(parent,c"NSButton")
+    set(el,c"setTitle:",ns(title))
+    set(el,c"setBezelStyle:",1)
+    set(el,c"setButtonType:",1)
+    set(el,c"setControlSize:",3)
+    el
+}
+priv fn icon(el:u64,name:str) needs { Mac } {
+    let image = Mac.two(Mac.cls(c"NSImage"),Mac.sel(c"imageWithSystemSymbolName:accessibilityDescription:"),ns(name),0)
+    set(el,c"setImage:",image)
+    set(el,c"setImagePosition:",2)
+}
+priv fn pressed(el:u64) -> bool needs { Mac } {
+    if get(el,c"state") != 1 { return false }
+    set(el,c"setState:",0)
+    true
+}
+priv fn scroll(parent:u64,doc:u64) -> u64 needs { Mac } {
+    let el = add(parent,c"NSScrollView")
+    set(el,c"setDrawsBackground:",0)
+    set(el,c"setHasVerticalScroller:",1)
+    set(el,c"setAutohidesScrollers:",1)
+    set(el,c"setDocumentView:",doc)
+    el
+}
+priv fn editor(edit:bool) -> u64 needs { Mac } {
+    let el = auto(Mac.rect(get(Mac.cls(c"NSTextView"),c"alloc"),Mac.sel(c"initWithFrame:"),rect(0.0,0.0,500.0,200.0)))
+    set(el,c"setDrawsBackground:",0)
+    set(el,c"setRichText:",if edit { 0 } else { 1 })
+    set(el,c"setEditable:",if edit { 1 } else { 0 })
+    set(el,c"setSelectable:",1)
+    set(el,c"setVerticallyResizable:",1)
+    set(el,c"setHorizontallyResizable:",0)
+    set(el,c"setAutoresizingMask:",2)
+    set(get(el,c"textContainer"),c"setWidthTracksTextView:",1)
+    set(el,c"setFont:",font(15.0,false))
+    el
+}
+priv fn append(dst:u64,text:str,size:f64,bold:bool,tint:u64) needs { Mac } {
+    let item = auto(call(get(Mac.cls(c"NSMutableAttributedString"),c"alloc"),c"initWithString:",ns(text)))
+    let range = Span { pos:0,len:get(item,c"length") }
+    let attr = Mac.sel(c"addAttribute:value:range:")
+    Mac.add_attr(item,attr,ns("NSFont"),font(size,bold),range)
+    Mac.add_attr(item,attr,ns("NSColor"),tint,range)
+    let style = auto(make(c"NSMutableParagraphStyle"))
+    let _ = Mac.scalar(style,Mac.sel(c"setLineSpacing:"),4.0)
+    Mac.add_attr(item,attr,ns("NSParagraphStyle"),style,range)
+    set(dst,c"appendAttributedString:",item)
+}
+priv fn symbol(dst:u64,name:str,tint:u64) needs { Mac } {
+    let image = Mac.two(Mac.cls(c"NSImage"),Mac.sel(c"imageWithSystemSymbolName:accessibilityDescription:"),ns(name),0)
+    if image == 0 { return }
+    let config = call(Mac.cls(c"NSImageSymbolConfiguration"),c"configurationWithHierarchicalColor:",tint)
+    let attachment = auto(make(c"NSTextAttachment"))
+    set(attachment,c"setImage:",call(image,c"imageWithSymbolConfiguration:",config))
+    let _ = Mac.rect(attachment,Mac.sel(c"setBounds:"),rect(0.0,-3.0,18.0,18.0))
+    set(dst,c"appendAttributedString:",call(Mac.cls(c"NSAttributedString"),c"attributedStringWithAttachment:",attachment))
+}
+priv fn render(el:u64,rows:Vec<Row>,summary:bool,times:bool) needs { Mac } {
+    let dst = auto(make(c"NSMutableAttributedString"))
+    let fg = color(c"labelColor")
+    let teal = color(c"systemTealColor")
+    let dim = color(c"secondaryLabelColor")
+    if rows.is_empty() {
+        append(dst,if summary { "No summary yet\n\nGenerate a summary from your notes and transcript on this Mac." } else { "No transcript yet\n\nYour transcript will appear after recording." },15.0,false,dim)
+    }
+    let first = true
+    for row in rows {
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        if !row.who.is_empty() {
+            let tint = if row.who == "Me" { teal } else { color(c"systemIndigoColor") }
+            symbol(dst,if row.who == "Me" { "mic.fill" } else { "waveform" },tint)
+            append(dst,"  ${row.who}",14.0,true,fg)
+            if times { append(dst,"    ${row.time}",12.0,false,dim) }
+            append(dst,"\n",14.0,false,fg)
+        }
+        if row.heading {
+            let name = if row.body.contains("Decisi") { "checkmark.seal.fill" }
+                else if row.body.contains("Tarea") || row.body.contains("acciones") { "checklist" }
+                else if row.body.contains("Propuesta") { "lightbulb.fill" }
+                else if row.body.contains("pendiente") { "clock" }
+                else { "text.alignleft" }
+            append(dst,"\n",12.0,false,fg)
+            symbol(dst,name,teal)
+            append(dst,"  ",14.0,true,teal)
+            append(dst,"${row.body}\n",17.0,true,fg)
+        } else if summary {
+            if row.bullet { append(dst,"  •   ",15.0,true,teal) }
+            let begin = get(dst,c"length")
+            let bold = false
+            for piece in row.body.split("**") {
+                append(dst,piece,15.0,bold,fg)
+                bold = !bold
+            }
+            if first && !row.bullet {
+                let highlight = Mac.scalar(teal,Mac.sel(c"colorWithAlphaComponent:"),0.10)
+                Mac.add_attr(dst,Mac.sel(c"addAttribute:value:range:"),ns("NSBackgroundColor"),highlight,Span { pos:begin,len:get(dst,c"length")-begin })
+            }
+            append(dst,"\n",15.0,false,fg)
+        } else {
+            append(dst,"${row.body}\n\n",15.0,false,fg)
+        }
+        first = false
+    }
+    set(get(el,c"textStorage"),c"setAttributedString:",dst)
+    Mac.range(el,Mac.sel(c"scrollRangeToVisible:"),Span { pos:0,len:0 })
+}
+priv fn menu(app:u64) needs { Mac } {
+    let bar = auto(make(c"NSMenu"))
+    for name in ["Silt","Edit"] {
+        let parent = auto(make(c"NSMenuItem"))
+        set(bar,c"addItem:",parent)
+        let sub = auto(call(get(Mac.cls(c"NSMenu"),c"alloc"),c"initWithTitle:",ns(name)))
+        set(parent,c"setSubmenu:",sub)
+        if name == "Silt" {
+            let _ = Mac.three(sub,Mac.sel(c"addItemWithTitle:action:keyEquivalent:"),ns("Quit Silt"),Mac.sel(c"terminate:"),ns("q"))
+        } else {
+            for title in ["Undo","Cut","Copy","Paste","Select All"] {
+                let sel = match title {
+                    "Undo" => Mac.sel(c"undo:")
+                    "Cut" => Mac.sel(c"cut:")
+                    "Copy" => Mac.sel(c"copy:")
+                    "Paste" => Mac.sel(c"paste:")
+                    _ => Mac.sel(c"selectAll:")
+                }
+                let key = match title { "Undo" => "z", "Cut" => "x", "Copy" => "c", "Paste" => "v", _ => "a" }
+                let _ = Mac.three(sub,Mac.sel(c"addItemWithTitle:action:keyEquivalent:"),ns(title),sel,ns(key))
+            }
+        }
+    }
+    set(app,c"setMainMenu:",bar)
+}
