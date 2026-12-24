@@ -1,0 +1,88 @@
+namespace live
+
+@derive(Copy,Eq) priv enum Msg { Pause, Larger, Smaller, Close }
+priv struct State {
+    text:str = "",
+    paused:bool = false,
+    size:f32 = 19.0,
+    finished:bool = false,
+    closed:bool = false,
+}
+priv fn draw(s:State,mut v:ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg:.Some(t.bg),pad:ui.Insets.all(24.0) })
+    let title = v.style(ui.Style { color:.Some(t.text),font:ui.Font { size_pt:23.0,face:ui.FACE_BOLD } })
+    let meta = v.style(ui.Style { color:.Some(t.muted),font:ui.Font { size_pt:13.0 } })
+    let accent = v.style(ui.Style { color:.Some(t.accent),font:ui.Font { size_pt:14.0,face:ui.FACE_SEMIBOLD } })
+    let body = v.style(ui.Style { color:.Some(t.text),font:ui.Font { size_pt:s.size } })
+    let card = v.style(ui.Style { bg:.Some(t.surface),radius:12.0,pad:ui.Insets.all(16.0) })
+    v.col("root",ui.Box { h:.Fill,gap:14.0,style:root }) { mut v =>
+        v.text("title","Live transcript",title)
+        let status = if s.finished { "Recording ended · Check Silt for the final transcript" } else if s.paused { "Display paused · Recording continues" } else { "On this Mac · Draft captions · Newest first" }
+        v.text("status",status,meta)
+        v.row("options",ui.Box { gap:8.0 }) { mut v =>
+            v.button("smaller","A−",.Smaller)
+            v.button("larger","A+",.Larger)
+            if !s.finished { v.button("pause",if s.paused { "Resume" } else { "Pause display" },.Pause) }
+            v.button("close","Close",.Close)
+        }
+        v.scroll("feed",ui.Box { h:.Fill,gap:14.0 }) { mut v =>
+            if s.text.is_empty() { v.text("wait","Waiting for speech…",body) }
+            let lines = s.text.lines()
+            for i in 0..lines.len() {
+                let line = lines[lines.len()-1-i]
+                if line.is_empty() { continue }
+                let split = line.find("  ") ?? 0
+                v.col("turn-$i",ui.Box { gap:6.0,style:card }) { mut v =>
+                    if split > 0 {
+                        v.text("source",line[0..split],accent)
+                        v.text("speech",line[split+2..line.len()],body)
+                    } else { v.text("notice",line,meta) }
+                }
+            }
+        }
+    }
+}
+priv fn update(mut s:State,move msg:Msg,move cmds:ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Pause => s.paused = !s.paused
+        .Larger => s.size = std.num.min(s.size+2.0,32.0)
+        .Smaller => s.size = std.num.max(s.size-2.0,14.0)
+        .Close => s.closed = true
+    }
+    move cmds
+}
+pub fn main() -> u8 needs { std.sys.Fs,std.sys.Env,std.sys.Clock } {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(560.0,640.0,"Silt · Live",.Dark,.Standard)
+        if !sh.is_open() { return 2 }
+        defer sh.close()
+        let scene = ui.Scene.new<Msg>(560.0,640.0)
+        let s = State {}
+        let testing = std.os.args().contains("--check")
+        let ev = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind:0u32,mods:0u32,a:0,b:0,t_ns:0u64 })
+        let next:u64 = 0
+        while !s.closed {
+            let now = std.sys.Clock.now()
+            if now >= next && !s.finished {
+                next = now + 500000000
+                s.finished = !(std.sys.Fs.exists("active") ?? false)
+                if !s.paused || s.finished {
+                    let draft = std.sys.Fs.read_text("draft.txt") ?? s.text.clone()
+                    if s.finished || draft != s.text {
+                        s.text = move draft
+                        scene.invalidate()
+                    }
+                }
+            }
+            let kind = scene.step_host_with(s,mut sh,draw)
+            if !(kind is ui.engine.FrameKind.Idle) {
+                let _ = sh.present(mut scene,kind,scene.wants_frame())
+            }
+            if testing { return if s.text.is_empty() { 3 } else { 0 } }
+            let into:[ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev,0,16)
+            if !sh.poll_inputs_with(50,mut into,mut scene,mut s,ui.OutlineText { advance:8.5 },draw,update) { break }
+        }
+        0
+    }
+}

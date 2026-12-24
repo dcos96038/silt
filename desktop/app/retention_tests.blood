@@ -1,0 +1,30 @@
+namespace desktop
+
+@derive(Copy, Eq, Hash)
+priv struct Trace { phase:Phase, durable:bool }
+@derive(Copy)
+priv struct Policy { broken:bool }
+
+impl verify.Model<Trace,Event> for Policy {
+    fn init(_m:Self,mut out:Vec<Trace>) { out.push(Trace { phase:.Capturing, durable:false }) }
+    fn actions(_m:Self,_s:Trace,mut out:Vec<Event>) {
+        for e in [Event.Preview,Event.Stop,Event.Retry,Event.Failure,Event.Empty,Event.Commit,Event.Cleanup] { out.push(e) }
+    }
+    fn step(m:Self,s:Trace,e:Event) -> Option<Trace> {
+        let phase = if m.broken && e is .Preview { Phase.Deleted } else { advance(s.phase,e) }
+        let durable = s.durable || (s.phase is .Finalizing && e is .Commit)
+        .Some(Trace { phase:phase,durable:durable })
+    }
+    fn check(_m:Self,s:Trace,mut broken:Vec<verify.FailureId>) {
+        if s.phase is .Deleted && !s.durable {
+            broken.push(verify.FailureId.invariant("retention",verify.FailureKind.Custom("lost original")))
+        }
+    }
+}
+test "only committed final transcripts permit cleanup, including after retries" {
+    let good = verify.spec<Policy,Trace,Event>(Policy { broken:false }).try_explore(.{ name:"retention" })
+    assert good.verdict is verify.Proof.Proved { .. }
+    let bad = verify.spec<Policy,Trace,Event>(Policy { broken:true }).try_explore(.{ name:"unsafe preview" })
+    assert bad.verdict is verify.Proof.Violated { .. }
+    assert advance(advance(advance(Phase.Retained,.Retry),.Commit),.Cleanup) is .Deleted
+}

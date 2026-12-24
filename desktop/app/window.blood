@@ -21,6 +21,15 @@ priv struct Book {
     stream:u64 = 0,
     recording:bool = false,
     started:f64 = 0.0,
+    phase:Phase = .Retained,
+    live:str = "",
+    chunk:str = "",
+    processing:str = "",
+    draft:str = "",
+    offset:u64 = 0,
+    chunk_start:f64 = 0.0,
+    preview:u64 = 0,
+    viewer:u64 = 0,
     job:u64 = 0,
     work:str = "",
     copied:f64 = 0.0,
@@ -77,6 +86,7 @@ priv fn window(app:u64,ui:u64) -> u64 needs { Mac } {
     let _ = Mac.scalar(get(record,c"layer"),Mac.sel(c"setCornerRadius:"),15.0)
     icon(record,"record.circle")
     store(ui,"record",record)
+    store(ui,"live",button(panel,"Live"))
     store(ui,"retry",button(panel,"Retry"))
     store(ui,"status",label(panel,"",14.0,true))
     store(ui,"error",label(panel,"",12.0,false))
@@ -162,6 +172,8 @@ priv fn layout(mut b:Book) needs { Mac } {
     place(value(u,"lang"),212.0,h-51.0,105.0,29.0)
     place(value(u,"status"),74.0,h-49.0,w-290.0,23.0)
     place(value(u,"record"),w-193.0,h-51.0,169.0,30.0)
+    place(value(u,"live"),w-293.0,h-56.0,86.0,39.0)
+    show(value(u,"live"),b.recording && !b.live.is_empty())
     place(value(u,"retry"),w-293.0,h-56.0,86.0,39.0)
     place(value(u,"line"),24.0,h-74.0,w-48.0,1.0)
     place(value(u,"error"),24.0,h-99.0,w-48.0,20.0)

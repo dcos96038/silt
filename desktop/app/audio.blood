@@ -86,6 +86,8 @@ priv fn receive(receiver:u64,stream:u64,sample:u64,kind:u64) needs { Mac } {
     let key = if kind == 2 { "mic" } else { "system" }
     let time = Mac.seconds(Mac.pts(sample))
     save_buffer(box,key,format,buffer,time)
+    let part = value(box,"part")
+    if part != 0 && value(part,"failure") == 0 { save_buffer(part,key,format,buffer,time) }
 }
 
 priv fn save_buffer(box:u64,key:str,format:u64,buffer:u64,time:f64) needs { Mac } {

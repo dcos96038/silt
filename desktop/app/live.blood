@@ -1,0 +1,94 @@
+namespace desktop
+
+// The original CAF files never rotate. Only the disposable second writer
+// changes ownership. Both the sample callback and rotation run on main.
+priv fn open_chunk(mut b:Book) needs { Mac,std.sys.Fs } fails { std.sys.IoError } {
+    let path = "${b.live}/${uuid()}"
+    std.sys.Fs.make_dir_all(path)?
+    let part = auto(make(c"NSMutableDictionary"))
+    store(part,"folder",ns(path))
+    store(b.box,"part",part)
+    b.chunk = path.clone()
+    b.chunk_start = now()
+}
+priv fn start_live(mut b:Book) needs { Mac,std.sys.Fs } fails { std.sys.IoError } {
+    b.live = "${b.selected}/.live-${uuid()}"
+    b.draft = ""
+    std.sys.Fs.make_dir_all(b.live)?
+    std.sys.Fs.write_atomic("${b.live}/active","1")?
+    open_chunk(mut b)?
+}
+priv fn open_live_window(mut b:Book) needs { Mac } {
+    if b.live.is_empty() { return }
+    if b.viewer != 0 {
+        if get(b.viewer,c"isRunning") != 0 {
+            let running = call(Mac.cls(c"NSRunningApplication"),c"runningApplicationWithProcessIdentifier:",get(b.viewer,c"processIdentifier"))
+            set(running,c"activateWithOptions:",2)
+            return
+        }
+        drop_ref(b.viewer)
+    }
+    b.viewer = make(c"NSTask")
+    set(b.viewer,c"setCurrentDirectoryURL:",url(b.live))
+    set(b.viewer,c"setExecutableURL:",url("${b.bundle}/MacOS/SiltLive"))
+    let err:u64 = 0
+    if Mac.launch(b.viewer,Mac.sel(c"launchAndReturnError:"),mut err) == 0 {
+        drop_ref(b.viewer)
+        b.viewer = 0
+        b.error = "Cannot open live captions. Recording continues."
+    }
+}
+priv fn preview_lines(text:str,offset:u64) -> str {
+    let out = ""
+    for row in passages(text) {
+        out.push("[${clock(row.seconds+offset)}] ${row.who}  ${row.body}\n")
+    }
+    out
+}
+priv fn rotate(mut b:Book) needs { Mac,std.sys.Fs } fails { std.sys.IoError } {
+    if b.preview != 0 || b.chunk.is_empty() || !has_audio(b.chunk) { return }
+    let part = value(b.box,"part")
+    // Explicitly close both files before the child starts reading them.
+    store(part,"mic",0)
+    store(part,"system",0)
+    store(b.box,"part",0)
+    b.processing = b.chunk.clone()
+    b.offset = std.num.max(0.0,b.chunk_start-b.started).to_u64()
+    b.chunk = ""
+    open_chunk(mut b)?
+    let job = make(c"NSTask")
+    configure(job,b,b.processing,false)
+    let err:u64 = 0
+    if Mac.launch(job,Mac.sel(c"launchAndReturnError:"),mut err) == 0 {
+        drop_ref(job)
+        std.sys.Fs.remove_tree(b.processing)?
+        b.processing = ""
+        std.sys.Fs.write_atomic("${b.live}/draft.txt","Live transcription unavailable. Recording continues.")?
+        return
+    }
+    b.preview = job
+}
+priv fn reap(mut b:Book) needs { Mac,std.sys.Fs } fails { std.sys.IoError } {
+    if b.preview == 0 || get(b.preview,c"isRunning") != 0 { return }
+    let success = get(b.preview,c"terminationStatus") == 0
+    drop_ref(b.preview)
+    b.preview = 0
+    b.phase = advance(b.phase,.Preview)
+    let text = load_text("${b.processing}/Transcript.txt")
+    std.sys.Fs.remove_tree(b.processing)?
+    b.processing = ""
+    if success { b.draft.push(preview_lines(text,b.offset)) }
+    else { b.draft.push("Preview unavailable for this interval. Original retained.\n") }
+    std.sys.Fs.write_atomic("${b.live}/draft.txt",b.draft)?
+}
+priv fn close_live(mut b:Book) needs { Mac,std.sys.Fs } fails { std.sys.IoError } {
+    if b.live.is_empty() { return }
+    if b.viewer != 0 { drop_ref(b.viewer); b.viewer = 0 }
+    std.sys.Fs.remove_tree(b.live)?
+    b.live = ""
+    b.chunk = ""
+    b.draft = ""
+}
+test "live captions preserve channel and shift the clock across a minute" {
+    assert preview_lines("[00:00:05,200] Me  Sí.",58) == "[01:03] Me  Sí.\n"
+}

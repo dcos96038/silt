@@ -36,6 +36,7 @@ priv fn select(mut b:Book,path:str) needs { Mac,std.sys.Fs } {
     b.notes = load_text("$path/Notes.md")
     b.transcript = load_text("$path/Transcript.txt")
     b.summary = load_text("$path/Summary.md")
+    b.phase = .Retained
     b.pending = has_audio(path)
     b.error = ""
     b.tab = if b.transcript.is_empty() { 0 } else { 1 }
@@ -103,15 +104,9 @@ priv fn launch(mut b:Book,summary:bool) needs { Mac,std.sys.Fs } fails { std.sys
         std.sys.Fs.make_dir_all(dir)?
         std.sys.Fs.write_atomic("$dir/Input.txt","${b.notes}\n${b.transcript}")?
     }
-    let model = if summary { "qwen35.gguf" } else { "ggml-large-v3.bin" }
-    let lang = match get(value(b.ui,"lang"),c"indexOfSelectedItem") { 0 => "es",1 => "en",_ => "auto" }
-    let args = auto(make(c"NSMutableArray"))
-    set(args,c"addObject:",ns("${b.bundle}/Resources/$model"))
-    set(args,c"addObject:",ns(if summary { "summary" } else { lang }))
+    if !summary { b.phase = advance(b.phase,.Retry) }
     let job = make(c"NSTask")
-    set(job,c"setExecutableURL:",url("${b.bundle}/MacOS/engine"))
-    set(job,c"setArguments:",args)
-    set(job,c"setCurrentDirectoryURL:",url(dir))
+    configure(job,b,dir,summary)
     let err:u64 = 0
     if Mac.launch(job,Mac.sel(c"launchAndReturnError:"),mut err) == 0 {
         drop_ref(job)
@@ -142,20 +137,39 @@ priv fn complete_job(mut b:Book) needs { Mac,std.sys.Fs } fails { std.sys.IoErro
         }
     } else {
         let text = load_text("${b.selected}/Transcript.txt")
-        if !success { b.error = "Transcription failed. Audio saved for retry." }
-        else if text.is_empty() { b.error = "No speech detected. Check audio permissions and input." }
+        if !success { b.phase = advance(b.phase,.Failure); b.error = "Transcription failed. Audio saved for retry." }
+        else if text.trim().is_empty() { b.phase = advance(b.phase,.Empty); b.error = "No speech detected. Check audio permissions and input." }
         else {
+            b.phase = advance(b.phase,.Commit)
             b.transcript = move text
             b.tab = 1
+            let cleaned = advance(b.phase,.Cleanup)
+            if !(cleaned is .Deleted) {
+                b.error = "Original audio retained. Verify transcript before retrying."
+                layout(mut b)
+                return
+            }
             for name in ["system","mic"] {
                 for ext in ["srt","wav","caf"] {
                     let path = "${b.selected}/$name.$ext"
                     if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
                 }
             }
+            b.phase = cleaned
         }
         b.pending = has_audio(b.selected)
     }
     refresh(b)
     layout(mut b)
+}
+
+priv fn configure(job:u64,b:Book,dir:str,summary:bool) needs { Mac } {
+    let model = if summary { "qwen35.gguf" } else { "ggml-large-v3.bin" }
+    let lang = match get(value(b.ui,"lang"),c"indexOfSelectedItem") { 0 => "es",1 => "en",_ => "auto" }
+    let args = auto(make(c"NSMutableArray"))
+    set(args,c"addObject:",ns("${b.bundle}/Resources/$model"))
+    set(args,c"addObject:",ns(if summary { "summary" } else { lang }))
+    set(job,c"setExecutableURL:",url("${b.bundle}/MacOS/engine"))
+    set(job,c"setArguments:",args)
+    set(job,c"setCurrentDirectoryURL:",url(dir))
 }

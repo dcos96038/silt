@@ -2,6 +2,7 @@ namespace desktop
 
 priv fn listen(mut b:Book) needs { Mac,std.sys.Fs,objc.BlockRuntime } fails { std.sys.IoError } {
     if b.selected.is_empty() || b.pending || !b.transcript.is_empty() { create(mut b)? }
+    b.phase = .Capturing
     b.busy = "Requesting access…"
     b.error = ""
     b.box = make(c"NSMutableDictionary")
@@ -29,12 +30,16 @@ priv fn poll_audio(mut b:Book) needs { Mac,std.sys.Fs,objc.BlockRuntime,objc.Mai
     let failure = take(box,"failure")
     if failure != 0 {
         b.error = read(failure)
+        b.phase = advance(b.phase,.Failure)
         if b.stream != 0 && b.recording {
             b.recording = false
             b.busy = "Finishing audio…"
             finish(box,b.stream,true)
             layout(mut b)
-        } else { end_audio(mut b) }
+        } else {
+            end_audio(mut b)
+            if b.preview != 0 { b.busy = "Finishing preview…"; layout(mut b) } else { close_live(mut b)? }
+        }
         return
     }
     if take(box,"allowed") != 0 { fetch(box) }
@@ -45,16 +50,23 @@ priv fn poll_audio(mut b:Book) needs { Mac,std.sys.Fs,objc.BlockRuntime,objc.Mai
     if take(box,"started") != 0 {
         b.recording = true
         b.started = now()
+        start_live(mut b) catch { std.sys.IoError { .. } => { b.error = "Live captions unavailable. Recording continues." } }
+        open_live_window(mut b)
         b.busy = ""
         layout(mut b)
     }
     if take(box,"finished") != 0 {
         end_audio(mut b)
-        if b.pending && b.error.is_empty() { launch(mut b,false)? }
+        b.phase = advance(b.phase,.Stop)
+        if b.preview != 0 { b.busy = "Finishing preview…"; layout(mut b) }
+        else { close_live(mut b)? }
+        if b.preview == 0 && b.pending && b.phase is .Finalizing { launch(mut b,false)? }
         else if !b.pending { b.error = "No audio received. Check screen and microphone permissions."; layout(mut b) }
         return
     }
     if b.recording {
+        if pressed(value(b.ui,"live")) { open_live_window(mut b) }
+        if now()-b.chunk_start >= 20.0 { rotate(mut b)? }
         set(value(b.ui,"status"),c"setStringValue:",ns("●  Recording   ${clock((now()-b.started).to_u64())}"))
         set(value(b.ui,"status"),c"setTextColor:",color(c"systemRedColor"))
     } else { set(value(b.ui,"status"),c"setTextColor:",color(c"labelColor")) }
@@ -65,6 +77,15 @@ priv fn tick(mut b:Book) needs { Mac,std.sys.Fs,objc.BlockRuntime,objc.MainQueue
     let frame = Mac.frame(get(b.win,c"contentView"),Mac.sel(c"bounds"))
     if pressed(value(u,"toggle")) { b.sidebar = !b.sidebar; layout(mut b) }
     if frame.w != b.width || frame.h != b.height { layout(mut b) }
+    if b.preview != 0 {
+        reap(mut b)?
+        if b.preview == 0 && b.box == 0 {
+            b.busy = ""
+            close_live(mut b)?
+            if b.pending && b.phase is .Finalizing { launch(mut b,false)? }
+            layout(mut b)
+        }
+    }
     if b.job != 0 && get(b.job,c"isRunning") == 0 { complete_job(mut b)? }
     if b.box != 0 { poll_audio(mut b)? }
     save(mut b)?

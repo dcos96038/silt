@@ -1,0 +1,19 @@
+namespace desktop
+
+@derive(Copy, Eq, Hash)
+priv enum Phase { Capturing, Finalizing, Retained, Committed, Deleted }
+
+@derive(Copy, Eq, Hash)
+priv enum Event { Preview, Stop, Retry, Failure, Empty, Commit, Cleanup }
+
+priv fn advance(state:Phase, event:Event) -> Phase {
+    match event {
+        .Preview => state
+        .Stop => if state is .Capturing { .Finalizing } else { state }
+        .Retry => if state is .Retained { .Finalizing } else { state }
+        .Failure => if state is .Deleted { state } else { .Retained }
+        .Empty => if state is .Finalizing { .Retained } else { state }
+        .Commit => if state is .Finalizing { .Committed } else { state }
+        .Cleanup => if state is .Committed { .Deleted } else { state }
+    }
+}

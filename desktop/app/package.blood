@@ -1,6 +1,7 @@
 Package {
     name: "desktop"
     entry: "desktop.main"
+    test_deps: [Dep { name: "verify", source: .Blood }]
     deps: [Dep { name: "objc", allow_ffi: true }]
     ffi: Ffi {
         symbols: ["CFRelease",

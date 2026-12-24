@@ -23,8 +23,7 @@ priv fn replay(b:Book,path:str) -> bool needs { Mac } {
     if get(reader,c"startReading") == 0 { return false }
     let receiver = get(b.receiver_class,c"new")
     defer drop_ref(receiver)
-    let box = make(c"NSMutableDictionary")
-    defer drop_ref(box)
+    let box = b.box
     store(box,"folder",ns(b.selected))
     Mac.attach(receiver,Mac.sel(c"siltAudioContext"),box,1)
     let sel = Mac.sel(c"stream:didOutputSampleBuffer:ofType:")
@@ -40,9 +39,27 @@ priv fn replay(b:Book,path:str) -> bool needs { Mac } {
 }
 priv fn smoke(mut b:Book,app:u64,path:str) -> u8 needs { Mac,std.sys.Fs,std.sys.Stdio } fails { std.sys.IoError } {
     create(mut b)?
+    b.phase = .Capturing
+    b.started = now()
+    b.box = make(c"NSMutableDictionary")
+    start_live(mut b)?
     if !replay(b,path) { return 5 }
     std.sys.Stdio.write_out("Audio delegate passed\n")?
     set(value(b.ui,"lang"),c"selectItemAtIndex:",1)
+    rotate(mut b)?
+    if b.preview == 0 { return 11 }
+    while b.preview != 0 {
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        pump(app)
+        reap(mut b)?
+    }
+    if !has_audio(b.selected) || !b.draft.contains("] Me  ") || !b.draft.contains("] System  ") { return 12 }
+    std.sys.Stdio.write_out("Draft available before stop, both channels retained\n")?
+    drop_ref(b.box)
+    b.box = 0
+    close_live(mut b)?
+    b.phase = advance(b.phase,.Stop)
     for summary in [false,true] {
         if summary { b.tab = 2; refresh(b); layout(mut b) }
         launch(mut b,summary)?
