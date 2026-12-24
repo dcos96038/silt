@@ -53,6 +53,7 @@ priv extern service Mac {
     fn bitmap(o:u64,s:u64,move r:Rect,rep:u64) = "objc_msgSend"
     fn reader(o:u64,s:u64,a:u64,mut err:u64) -> u64 = "objc_msgSend"
     fn cf_release(o:u64) = "CFRelease"
+    fn trash(o:u64,s:u64,item:u64,mut result:u64,err:u64) -> u8 = "objc_msgSend"
     fn launch(o:u64,s:u64,mut err:u64) -> u8 = "objc_msgSend"
     fn write(o:u64,s:u64,b:u64,mut err:u64) -> u8 = "objc_msgSend"
     fn file(o:u64,s:u64,url:u64,settings:u64,format:u64,interleaved:u8,mut err:u64) -> u64 = "objc_msgSend"

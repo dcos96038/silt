@@ -1,0 +1,9 @@
+Package {
+    name: "asr"
+    entry: "asr.main"
+    ffi: Ffi { symbols: ["usleep", "getppid"] }
+    deps: [
+        Dep { name: "mlx", source: .Git { url: "https://github.com/dcos96038/blood-mlx.git", rev: "f3b3dceb32f82cfb1d0e9cf48d1a96e9aece1c7b", path: "mlx" }, allow_ffi: true }
+        Dep { name: "audio", source: .Blood, caps: [.Fs] }
+    ]
+}

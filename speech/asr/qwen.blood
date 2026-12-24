@@ -1,0 +1,124 @@
+namespace asr
+
+priv fn gelu(g:mlx.Graph,x:u64)->u64 needs { mlx.Native } {
+    g.scale(g.mul(x,g.add(g.scalar(1.0),g.erf(g.scale(x,0.70710678)))),0.5)
+}
+priv fn head(g:mlx.Graph,x:u64,n:i32,d:i32)->u64 needs { mlx.Native } {
+    g.swap(g.shape(x,[1,-1,n,d]),1,2)
+}
+priv fn tower(g:mlx.Graph,m:u64,melbank:u64,n:i32)->u64 needs { mlx.Native } {
+    let p = "audio_tower"
+    let pad = (100-n%100)%100
+    let z = melbank
+    if n > 100 && pad > 0 { z = g.cat([z,g.scale(g.part(z,0,0,pad),0.0)],0) }
+    z = g.swap(g.shape(z,[-1,std.num.min(n,100),128,1]),1,2)
+    for i in 1..4 {
+        let k = "$p.conv2d$i"
+        z = gelu(g,g.add(g.conv2(z,g.w(m,"$k.weight"),2,1,1),g.w(m,"$k.bias")))
+    }
+    let t = mlx.Native.dim(z,2)
+    z = g.shape(g.perm(z,[0,2,3,1]),[-1,t,7680])
+    z = g.add(g.linear(z,g.w(m,"$p.conv_out.weight")),positions(g,t,false))
+    let count = n/100*13+(n%100+7)/8
+    z = g.part(g.shape(z,[1,-1,1024]),1,0,count)
+    for i in 0..24 {
+        let l = mlx.graph()
+        defer l.close()
+        let a = "$p.layers.$i"
+        let x = l.ln(z,m,"$a.self_attn_layer_norm")
+        let q = head(l,l.dense(x,m,"$a.self_attn.q_proj"),16,64)
+        let k = head(l,l.dense(x,m,"$a.self_attn.k_proj"),16,64)
+        let v = head(l,l.dense(x,m,"$a.self_attn.v_proj"),16,64)
+        let y = l.attention(q,k,v,0.125,c"",0)
+        let u = l.add(z,l.dense(l.shape(l.swap(y,1,2),[1,count,1024]),m,"$a.self_attn.out_proj"))
+        let h = l.ln(u,m,"$a.final_layer_norm")
+        let r = l.add(u,l.dense(gelu(l,l.dense(h,m,"$a.fc1")),m,"$a.fc2"))
+        let _ = mlx.Native.eval(r)
+        z = g.retain(r)
+    }
+    z = g.ln(z,m,"$p.ln_post")
+    g.cast(g.dense(gelu(g,g.dense(z,m,"$p.proj1")),m,"$p.proj2"),12)
+}
+priv fn qlinear(g:mlx.Graph,x:u64,m:u64,p:str)->u64 needs { mlx.Native } {
+    g.qmm(x,g.w(m,"$p.weight"),g.w(m,"$p.scales"),g.w(m,"$p.biases"),mlx.Opt { value:64 },mlx.Opt { value:8 },c"affine")
+}
+priv fn embed(g:mlx.Graph,m:u64,ids:[i32])->u64 needs { mlx.Native } {
+    let t = g.ids(ids)
+    let p = "model.embed_tokens"
+    let w = g.take(g.w(m,"$p.weight"),t,0)
+    let s = g.take(g.w(m,"$p.scales"),t,0)
+    let b = g.take(g.w(m,"$p.biases"),t,0)
+    g.shape(g.dequant(w,s,b,mlx.Opt { value:64 },mlx.Opt { value:8 },c"affine",mlx.Opt { value:12 }),[1,-1,2048])
+}
+priv fn rotary(g:mlx.Graph,x:u64,m:u64,p:str,n:i32,offset:i32)->u64 needs { mlx.Native } {
+    let a = g.rms(head(g,qlinear(g,x,m,"${p}_proj"),n,128),g.w(m,"${p}_norm.weight"),0.000001)
+    g.rope(a,mlx.OptF { value:1000000.0 },offset)
+}
+priv fn remember(g:mlx.Graph,mut cache:Vec<u64>,i:u64,x:u64)->u64 needs { mlx.Native } {
+    let y = if cache[i] == 0 { x } else { g.cat([cache[i],x],2) }
+    if cache[i] != 0 { let _ = mlx.Native.free(cache[i]) }
+    let handle:u64 = 0
+    let _ = mlx.Native.copy(mut handle,y)
+    cache[i] = handle
+    y
+}
+priv fn step(g:mlx.Graph,m:u64,input:u64,mut cache:Vec<u64>,offset:i32)->u64 needs { mlx.Native } {
+    let x = input
+    for i in 0..28 {
+        let p = "model.layers.$i"
+        let a = "$p.self_attn"
+        let z = g.rms(x,g.w(m,"$p.input_layernorm.weight"),0.000001)
+        let q = rotary(g,z,m,"$a.q",16,offset)
+        let k = remember(g,mut cache,2*i,rotary(g,z,m,"$a.k",8,offset))
+        let v = remember(g,mut cache,2*i+1,head(g,qlinear(g,z,m,"$a.v_proj"),8,128))
+        let attn = g.attention(q,k,v,0.08838835,if offset == 0 { c"causal" } else { c"" },0)
+        x = g.add(x,qlinear(g,g.shape(g.swap(attn,1,2),[1,-1,2048]),m,"$a.o_proj"))
+        let h = g.rms(x,g.w(m,"$p.post_attention_layernorm.weight"),0.000001)
+        let gate = g.silu(qlinear(g,h,m,"$p.mlp.gate_proj"))
+        let up = qlinear(g,h,m,"$p.mlp.up_proj")
+        x = g.add(x,qlinear(g,g.mul(gate,up),m,"$p.mlp.down_proj"))
+    }
+    let len = mlx.Native.dim(x,1)
+    let last = g.rms(g.part(x,1,len-1,len),g.w(m,"model.norm.weight"),0.000001)
+    g.argmax(qlinear(g,last,m,"model.embed_tokens"))
+}
+priv fn qwen(pcm:[f32],m:u64,lang:str,vocab:Vec<str>)->str needs { mlx.Native } {
+    let g = mlx.graph()
+    defer g.close()
+    let f = mel(g,pcm,false)
+    let n = mlx.Native.dim(f,0)
+    let parts = Vec.new<u64>()
+    parts.push(embed(g,m,[151644,8948,198,151645,198,151644,872,198,151669]))
+    let left:i32 = 0
+    while left < n {
+        let end = std.num.min(n,left+800)
+        parts.push(tower(g,m,g.part(f,0,left,end),end-left))
+        left = end
+    }
+    let suffix:Vec<i32> = [151670,151645,198,151644,77091,198]
+    if lang != "auto" {
+        suffix.push(11528)
+        suffix.push(if lang == "es" { 15154 } else { 6364 })
+        suffix.push(151704)
+    }
+    parts.push(embed(g,m,suffix))
+    let prompt = g.cat(parts,1)
+    let cache = Vec.new<u64>()
+    for _ in 0..56 { cache.push(0) }
+    defer { for h in cache { if h != 0 { let _ = mlx.Native.free(h) } } }
+    let token:u64 = 0
+    let offset:i32 = 0
+    let bytes = std.bytes.Bytes.new()
+    for i in 0..512 {
+        let l = mlx.graph()
+        defer l.close()
+        let x = if i == 0 { prompt } else { embed(l,m,[token.to_i32()]) }
+        token = step(l,m,x,mut cache,offset)
+        offset += mlx.Native.dim(x,1)
+        if token == 151645 || token == 151643 { break }
+        if token == 151704 { bytes = std.bytes.Bytes.new() }
+        if token < vocab.len() { append_piece(mut bytes,vocab[token]) }
+    }
+    // An exhausted decode budget must not authorize deleting the original track.
+    if token == 151645 || token == 151643 { (bytes.to_str() ?? "").trim() } else { "" }
+}

@@ -1,0 +1,72 @@
+namespace asr
+
+// Slaney scale with triangular filters normalized by bandwidth.
+priv fn hz(i:u64)->f64 needs { mlx.Native } {
+    let m = i.to_f64() * (15.0 + mlx.Native.ln(8.0)*27.0/mlx.Native.ln(6.4)) / 129.0
+    if m < 15.0 { m*200.0/3.0 } else { 1000.0*mlx.Native.power(6.4,(m-15.0)/27.0) }
+}
+priv fn mel(g:mlx.Graph,pcm:[f32],parakeet:bool)->u64 needs { mlx.Native } {
+    let n:u64 = if parakeet { 512 } else { 400 }
+    let frames = pcm.len()/160 + (if parakeet { 1 } else { 0 })
+    let bins = n/2+1
+    let bank = Vec.new<f32>()
+    for i in 0..128 {
+        let a = hz(i)
+        let b = hz(i+1)
+        let c = hz(i+2)
+        for k in 0..bins {
+            let f = 16000.0*k.to_f64()/n.to_f64()
+            bank.push((std.num.max(0.0,std.num.min((f-a)/(b-a),(c-f)/(c-b)))*2.0/(c-a)).to_f32())
+        }
+    }
+    let window = Vec.new<f32>()
+    let denom:f64 = if parakeet { 399.0 } else { 400.0 }
+    for i in 0..400 { window.push((0.5-0.5*mlx.Native.cos(6.283185307179586*i.to_f64()/denom)).to_f32()) }
+    let raw = g.data(pcm)
+    let size = pcm.len().to_i32()
+    let input = raw
+    let w = g.data(window)
+    if parakeet {
+        let signal = g.cast(raw,12)
+        let delta = g.sub(g.part(signal,0,1,size),g.mul(g.part(signal,0,0,size-1),g.cast(g.scalar(0.97),12)))
+        let pad = g.shape(zero(g,256),[256])
+        input = g.cat([pad,g.part(signal,0,0,1),delta,pad],0)
+        let border = g.part(pad,0,0,56)
+        w = g.cat([border,w,border],0)
+    } else {
+        let prefix = Vec.new<f32>()
+        let suffix = Vec.new<f32>()
+        for i in 0..200 {
+            prefix.push(pcm[200-i])
+            suffix.push(pcm[pcm.len()-2-i])
+        }
+        input = g.cat([g.data(prefix),raw,g.data(suffix)],0)
+    }
+    let windows = g.part(g.frames(input,n.to_i32(),160),0,0,frames.to_i32())
+    let spec = g.square(g.abs(g.fft(g.mul(windows,w),n.to_i32())))
+    let filters = g.shape(g.data(bank),[128,-1])
+    let x = if parakeet { g.linear(g.cast(spec,12),g.cast(filters,12)) } else { g.linear(spec,filters) }
+    if parakeet {
+        let l = g.log(g.add(x,g.cast(g.scalar(0.000000059604645),12)))
+        let centered = g.sub(l,g.mean(l,0))
+        let var = g.scale(g.mean(g.square(centered),0),frames.to_f32()/(frames-1).to_f32())
+        return g.cast(g.div(centered,g.add(g.sqrt(var),g.scalar(0.00001))),12)
+    }
+    let l = g.scale(g.log(g.max(x,g.scalar(0.0000000001))),0.43429448)
+    let floor = g.sub(g.peak(g.peak(l,0),1),g.scalar(8.0))
+    g.scale(g.add(g.max(l,floor),g.scalar(4.0)),0.25)
+}
+priv fn positions(g:mlx.Graph,n:i32,relative:bool)->u64 needs { mlx.Native } {
+    let out = Vec.new<f32>()
+    let len = if relative { n*2-1 } else { n }
+    for i in 0..len.to_u64() {
+        let pos = if relative { n.to_f64()-1.0-i.to_f64() } else { i.to_f64() }
+        for j in 0..1024 {
+            let f = if relative { (j/2).to_f64()/512.0 } else { (j%512).to_f64()/511.0 }
+            let a = pos*mlx.Native.power(10000.0,-f)
+            let sine = if relative { j%2 == 0 } else { j < 512 }
+            out.push((if sine { mlx.Native.sin(a) } else { mlx.Native.cos(a) }).to_f32())
+        }
+    }
+    g.shape(g.data(out),[1,len,1024])
+}

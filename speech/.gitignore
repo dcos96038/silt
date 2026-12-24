@@ -1,0 +1,4 @@
+lib/
+.blood/
+/run-asr
+/.native/

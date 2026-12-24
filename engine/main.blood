@@ -28,20 +28,30 @@ priv fn run(program: str, move args: Vec<str>)
     let _ = std.sys.Process.run(command)?
 }
 
-priv fn transcribe(track: str, model: str, language: str) -> str
+priv fn transcribe(system:bool,mic:bool,model:str,language:str,live:bool) -> str
     needs { std.sys.Process, std.sys.Fs }
     fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
-    let wave = "${track}.wav"
-    let subtitles = "${track}.srt"
-    if std.sys.Fs.exists(subtitles)? { std.sys.Fs.remove(subtitles)? }
-    let folder = std.path.parent(model) ?? "."
-    let vad = std.path.join(folder, "silero.bin")
-    run("/opt/homebrew/bin/whisper-cli", [
-        "-m", model.clone(), "-l", language.clone(), "-f", wave,
-        "--vad", "-vm", vad, "-vsd", "600", "-vp", "250",
-        "-osrt", "-of", track.clone(), "-np"
-    ])?
-    std.sys.Fs.read_text("${track}.srt")?
+    if !system && !mic { return "" }
+    let tracks = Vec.new<str>()
+    if system { tracks.push("system") }
+    if mic { tracks.push("mic") }
+    if live {
+        // The recording-scoped Parakeet worker owns the provisional transcript.
+        std.sys.Fs.write_atomic("request",std.text.join(tracks," "))?
+        return ""
+    }
+    let parent = std.path.parent(model) ?? "."
+    let helper = "$parent/MacOS/SiltASR"
+    let options:Vec<str> = ["final",model.clone(),language.clone()]
+    for track in tracks {
+        let subtitles = "${track}.srt"
+        if std.sys.Fs.exists(subtitles)? { std.sys.Fs.remove(subtitles)? }
+        options.push(track.clone())
+    }
+    run(helper,move options)?
+    let a = if system { std.sys.Fs.read_text("system.srt")? } else { "" }
+    let b = if mic { std.sys.Fs.read_text("mic.srt")? } else { "" }
+    timeline(a,b)
 }
 
 priv fn summarize_part(model: str, input: str) -> str
@@ -94,17 +104,17 @@ priv fn summarize(model: str)
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process }
     fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, audio.Error } {
     let args = std.os.args()
-    if args.len() != 2 { return 2 }
+    let live = args.len() == 3 && args[2] == "--live"
+    if args.len() != 2 && !live { return 2 }
     if args[1] == "summary" {
         summarize(args[0])?
         return 0
     }
     let (a,b) = provide { std.tasks.PoolTasks } {
-        all { prepare("system")?, prepare("mic")? }
+        all { prepare("system",live)?, prepare("mic",live)? }
     }
-    let system = if a { transcribe("system", args[0], args[1])? } else { "" }
-    let mic = if b { transcribe("mic", args[0], args[1])? } else { "" }
-    std.sys.Fs.write_atomic("Transcript.txt", timeline(system, mic))?
+    let text = transcribe(a,b,args[0],args[1],live)?
+    if !live { std.sys.Fs.write_atomic("Transcript.txt",text)? }
     0
 }
 

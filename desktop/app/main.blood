@@ -51,6 +51,7 @@ priv fn poll_audio(mut b:Book) needs { Mac,std.sys.Fs,objc.BlockRuntime,objc.Mai
         b.recording = true
         b.started = now()
         start_live(mut b) catch { std.sys.IoError { .. } => { b.error = "Live captions unavailable. Recording continues." } }
+        refresh(b)
         open_live_window(mut b)
         b.busy = ""
         layout(mut b)
@@ -66,7 +67,7 @@ priv fn poll_audio(mut b:Book) needs { Mac,std.sys.Fs,objc.BlockRuntime,objc.Mai
     }
     if b.recording {
         if pressed(value(b.ui,"live")) { open_live_window(mut b) }
-        if now()-b.chunk_start >= 20.0 { rotate(mut b)? }
+        if now()-b.chunk_start >= 3.0 { rotate(mut b)? }
         set(value(b.ui,"status"),c"setStringValue:",ns("●  Recording   ${clock((now()-b.started).to_u64())}"))
         set(value(b.ui,"status"),c"setTextColor:",color(c"systemRedColor"))
     } else { set(value(b.ui,"status"),c"setTextColor:",color(c"labelColor")) }
@@ -90,6 +91,7 @@ priv fn tick(mut b:Book) needs { Mac,std.sys.Fs,objc.BlockRuntime,objc.MainQueue
     if b.box != 0 { poll_audio(mut b)? }
     save(mut b)?
     if pressed(value(u,"record")) && b.busy.is_empty() {
+        b.confirming = false
         if b.recording {
             b.busy = "Finishing audio…"
             b.recording = false
@@ -104,6 +106,16 @@ priv fn tick(mut b:Book) needs { Mac,std.sys.Fs,objc.BlockRuntime,objc.MainQueue
                 let path = b.sessions[i].clone()
                 select(mut b,path)
                 break
+            }
+        }
+        if !b.selected.is_empty() {
+            if b.confirming && pressed(value(u,"confirm")) {
+                trash_meeting(mut b)?
+                return
+            }
+            if pressed(value(u,"delete")) || pressed(value(u,"cancel")) {
+                b.confirming = !b.confirming
+                layout(mut b)
             }
         }
         if pressed(value(u,"retry")) && b.pending { launch(mut b,false)? }
@@ -148,7 +160,7 @@ pub fn main() -> u8 needs { std.sys.Fs,std.sys.Env,std.sys.Stdio } fails { std.s
         defer Mac.drain(pool)
         let _ = Mac.mask(63)
         let args = std.os.args()
-        let testing = args.len() >= 1 && (args[0] == "--check-ui" || args[0] == "--smoke")
+        let testing = args.len() >= 1 && (args[0] == "--check-ui" || args[0] == "--smoke" || args[0] == "--smoke-es")
         let home = std.sys.Env.var("HOME") ?? ""
         if home.is_empty() { return 1 }
         let root = if testing { "/tmp/silt-check-${uuid()}" } else { "$home/Library/Application Support/Silt" }
@@ -169,7 +181,7 @@ pub fn main() -> u8 needs { std.sys.Fs,std.sys.Env,std.sys.Stdio } fails { std.s
         set(win,c"makeKeyAndOrderFront:",0)
         if !testing { set(app,c"activateIgnoringOtherApps:",1) }
         if testing {
-            let result = if args.len() == 2 && args[0] == "--smoke" { smoke(mut b,app,args[1])? } else { check_ui(mut b,app)? }
+            let result = if args.len() == 2 && args[0] != "--check-ui" { smoke(mut b,app,args[1],args[0] == "--smoke-es")? } else { check_ui(mut b,app)? }
             std.sys.Fs.remove_tree(root)?
             return result
         }
@@ -197,9 +209,22 @@ priv fn check_ui(mut b:Book,app:u64) -> u8 needs { Mac,std.sys.Fs,std.sys.Stdio,
     let saved = b.selected.clone()
     if load_text("$saved/Notes.md") != "Prueba de notas" { return 3 }
     create(mut b)?
+    let other = b.selected.clone()
     if b.sessions.len() != 2 || !b.notes.is_empty() { return 12 }
     select(mut b,saved)
     if read(get(value(u,"notes"),c"string")) != "Prueba de notas" { return 13 }
+    b.live = "test"
+    b.tab = 1
+    refresh(b)
+    if !read(get(value(u,"reader"),c"string")).contains("Listening") { return 20 }
+    b.draft = "[00:02] Me  First draft\n[00:22] System  Next draft\n"
+    refresh(b)
+    let visible = read(get(value(u,"reader"),c"string"))
+    if !visible.contains("Next draft") || !visible.contains("First draft") || !b.transcript.is_empty() { return 21 }
+    b.live = ""
+    b.draft = ""
+    b.tab = 0
+    refresh(b)
     b.transcript = "[00:00:02,010] Me  ¿Cómo viene la prueba de la aplicación?\n[00:00:06,230] Me  Me interesa saber si podemos lanzar esta semana.\n[00:00:11,100] System  Ya probamos la grabación y el resumen. Falta revisar el diseño en las ventanas chicas.\n[00:01:00,000] Me  Perfecto. Lo reviso esta tarde y les aviso."
     b.summary = "El equipo acordó publicar la aplicación el viernes.\n## Decisiones\n- Publicar el viernes.\n## Tareas\n- **Ana** revisará el manual mañana."
     for tab in 1..=2 {
@@ -212,5 +237,37 @@ priv fn check_ui(mut b:Book,app:u64) -> u8 needs { Mac,std.sys.Fs,std.sys.Stdio,
         if tab == 1 && !text.contains("¿Cómo viene") { return 4 }
         if tab == 2 && !text.contains("Ana revisará") { return 5 }
     }
+    select(mut b,other)
+    b.recording = true
+    layout(mut b)
+    if get(value(u,"delete"),c"isEnabled") != 0 { return 20 }
+    b.recording = false
+    b.busy = "Transcribing…"
+    layout(mut b)
+    if get(value(u,"delete"),c"isEnabled") != 0 { return 21 }
+    b.busy = ""
+    layout(mut b)
+    set(value(u,"delete"),c"performClick:",0)
+    tick(mut b)?
+    if get(value(u,"confirm"),c"isHidden") != 0 || !std.sys.Fs.exists(other)? { return 14 }
+    set(value(u,"cancel"),c"performClick:",0)
+    tick(mut b)?
+    if get(value(u,"confirm"),c"isHidden") == 0 || !std.sys.Fs.exists(other)? { return 15 }
+    set(value(u,"delete"),c"performClick:",0)
+    tick(mut b)?
+    select(mut b,saved)
+    if get(value(u,"confirm"),c"isHidden") == 0 { return 22 }
+    select(mut b,other)
+    for path in [other.clone(),saved.clone()] {
+        set(value(u,"delete"),c"performClick:",0)
+        tick(mut b)?
+        set(value(u,"confirm"),c"performClick:",0)
+        tick(mut b)?
+        if std.sys.Fs.exists(path)? || b.trashed.is_empty() || !std.sys.Fs.exists(b.trashed)? { return 16 }
+        if path == saved && load_text("${b.trashed}/Notes.md") != "Prueba de notas" { return 19 }
+        std.sys.Fs.remove_tree(b.trashed)?
+        if path == other && (b.selected != saved || b.notes != "Prueba de notas") { return 17 }
+    }
+    if !b.selected.is_empty() || !b.sessions.is_empty() || get(value(u,"welcome"),c"isHidden") != 0 { return 18 }
     0
 }

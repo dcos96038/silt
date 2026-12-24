@@ -1,0 +1,106 @@
+namespace asr
+
+priv fn ff(g:mlx.Graph,x:u64,m:u64,p:str,norm:str)->u64 needs { mlx.Native } {
+    let y = g.ln(x,m,norm)
+    let z = g.silu(g.linear(y,g.w(m,"$p.linear1.weight")))
+    g.add(x,g.scale(g.linear(z,g.w(m,"$p.linear2.weight")),0.5))
+}
+priv fn rel_attention(g:mlx.Graph,x:u64,pos:u64,m:u64,p:str,n:i32)->u64 needs { mlx.Native } {
+    let a = "$p.self_attn"
+    let z = g.ln(x,m,"$p.norm_self_att")
+    let q = g.shape(g.linear(z,g.w(m,"$a.linear_q.weight")),[1,n,8,128])
+    let u = g.swap(g.add(q,g.w(m,"$a.pos_bias_u")),1,2)
+    let v = g.swap(g.add(q,g.w(m,"$a.pos_bias_v")),1,2)
+    let key = g.swap(g.shape(g.linear(z,g.w(m,"$a.linear_k.weight")),[1,n,8,128]),1,2)
+    let value = g.swap(g.shape(g.linear(z,g.w(m,"$a.linear_v.weight")),[1,n,8,128]),1,2)
+    let rel = g.swap(g.shape(g.linear(pos,g.w(m,"$a.linear_pos.weight")),[1,-1,8,128]),1,2)
+    let scores = g.linear(v,rel)
+    let padded = g.cat([g.scale(g.part(scores,3,0,1),0.0),scores],3)
+    let shifted = g.part(g.shape(padded,[1,8,2*n,n]),2,1,2*n)
+    let bias = g.part(g.shape(shifted,[1,8,n,2*n-1]),3,0,n)
+    let weights = g.soft(g.scale(g.add(g.linear(u,key),bias),0.08838835),-1)
+    let heads = g.shape(g.swap(g.mm(weights,value),1,2),[1,n,1024])
+    g.add(x,g.linear(heads,g.w(m,"$a.linear_out.weight")))
+}
+priv fn conform(g:mlx.Graph,x:u64,pos:u64,m:u64,p:str,n:i32)->u64 needs { mlx.Native } {
+    let a = ff(g,x,m,"$p.feed_forward1","$p.norm_feed_forward1")
+    let b = rel_attention(g,a,pos,m,p,n)
+    let c = "$p.conv"
+    let z = g.conv(g.ln(b,m,"$p.norm_conv"),g.w(m,"$c.pointwise_conv1.weight"),1,0,1)
+    let gate = g.mul(g.part(z,2,0,1024),g.sig(g.part(z,2,1024,2048)))
+    let depth = g.conv(gate,g.w(m,"$c.depthwise_conv.weight"),1,4,1024)
+    let bn = "$c.batch_norm"
+    let centered = g.sub(depth,g.w(m,"$bn.running_mean"))
+    let den = g.sqrt(g.add(g.w(m,"$bn.running_var"),g.scalar(0.00001)))
+    let norm = g.add(g.mul(g.div(centered,den),g.w(m,"$bn.weight")),g.w(m,"$bn.bias"))
+    let d = g.add(b,g.conv(g.silu(norm),g.w(m,"$c.pointwise_conv2.weight"),1,0,1))
+    g.ln(ff(g,d,m,"$p.feed_forward2","$p.norm_feed_forward2"),m,"$p.norm_out")
+}
+priv fn encode(g:mlx.Graph,pcm:[f32],m:u64)->u64 needs { mlx.Native } {
+    let x = g.shape(mel(g,pcm,true),[1,-1,128,1])
+    for i in [0u64,2,3,5,6] {
+        let p = "encoder.pre_encode.conv.$i"
+        let down = i == 0 || i == 2 || i == 5
+        let stride:i32 = if down { 2 } else { 1 }
+        let groups:i32 = if down && i != 0 { 256 } else { 1 }
+        x = g.add(g.conv2(x,g.w(m,"$p.weight"),stride,stride-1,groups),g.w(m,"$p.bias"))
+        if groups == 1 { x = g.relu(x) }
+    }
+    let n = mlx.Native.dim(x,1)
+    x = g.dense(g.shape(g.swap(x,2,3),[1,n,4096]),m,"encoder.pre_encode.out")
+    let pos = positions(g,n,true)
+    for i in 0..24 {
+        let layer = mlx.graph()
+        defer layer.close()
+        let y = conform(layer,x,pos,m,"encoder.layers.$i",n)
+        let _ = mlx.Native.eval(y)
+        x = g.retain(y)
+    }
+    g.dense(g.shape(x,[n,1024]),m,"joint.enc")
+}
+@derive(Copy) priv struct State { h:u64,c:u64 }
+priv fn recurrent(g:mlx.Graph,x:u64,s:State,m:u64,p:str,d:i32)->State needs { mlx.Native } {
+    let a = g.add(g.add(g.linear(x,g.w(m,"$p.Wx")),g.w(m,"$p.bias")),g.linear(s.h,g.w(m,"$p.Wh")))
+    let i = g.sig(g.part(a,1,0,d))
+    let f = g.sig(g.part(a,1,d,2*d))
+    let z = g.tanh(g.part(a,1,2*d,3*d))
+    let o = g.sig(g.part(a,1,3*d,4*d))
+    let c = g.add(g.mul(f,s.c),g.mul(i,z))
+    State { h:g.mul(o,g.tanh(c)),c }
+}
+priv fn zero(g:mlx.Graph,d:i32)->u64 needs { mlx.Native } {
+    let a = std.buf.filled<f32>(d.to_u64(),0.0)
+    g.shape(g.data(std.buf.slice<f32>(a,0,d.to_u64())),[1,d])
+}
+priv fn parakeet(pcm:[f32],m:u64,vocab:Vec<str>)->str needs { mlx.Native } {
+    let g = mlx.graph()
+    defer g.close()
+    let features = encode(g,pcm,m)
+    let _ = mlx.Native.eval(features)
+    let t:i32 = 0
+    let repeats:u64 = 0
+    let z = zero(g,640)
+    let s = State { h:z,c:z }
+    let r = s
+    let token:u64 = 8192
+    let text = ""
+    while t < mlx.Native.dim(features,0) {
+        let p = "decoder.prediction"
+        let input = if token == 8192 { z } else { g.part(g.w(m,"$p.embed.weight"),0,token.to_i32(),token.to_i32()+1) }
+        let a = recurrent(g,input,s,m,"$p.dec_rnn.lstm.0",640)
+        let b = recurrent(g,a.h,r,m,"$p.dec_rnn.lstm.1",640)
+        let joint = g.relu(g.add(g.part(features,0,t,t+1),g.dense(b.h,m,"joint.pred")))
+        let logits = g.dense(joint,m,"joint.joint_net.2")
+        let id = g.argmax(g.part(logits,1,0,8193))
+        let step = g.argmax(g.part(logits,1,8193,8198))
+        if id != 8192 {
+            s = a
+            r = b
+            token = id
+            if !vocab[id].starts_with("<") { text.push(vocab[id]) }
+        }
+        repeats += 1
+        if step > 0 || repeats >= 10 { t += std.num.max(1,step.to_i32()); repeats = 0 }
+    }
+    text.replace("▁"," ").trim()
+}

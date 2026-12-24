@@ -8,7 +8,10 @@ priv fn uuid() -> str needs { Mac } { read(get(get(Mac.cls(c"NSUUID"),c"UUID"),c
 priv fn refresh(b:Book) needs { Mac } {
     set(value(b.ui,"tabs"),c"setSelectedSegment:",b.tab)
     if b.tab == 1 {
-        render(value(b.ui,"reader"),passages(b.transcript),false,get(value(b.ui,"times"),c"state") == 1)
+        let times = get(value(b.ui,"times"),c"state") == 1
+        if !b.live.is_empty() {
+            render(value(b.ui,"reader"),live_rows(b.draft),false,times)
+        } else { render(value(b.ui,"reader"),passages(b.transcript),false,times) }
     } else if b.tab == 2 { render(value(b.ui,"reader"),summary_lines(b.summary),true,false) }
 }
 priv fn caption(button:u64,path:str,title:str,selected:bool) needs { Mac } {
@@ -31,6 +34,7 @@ priv fn caption(button:u64,path:str,title:str,selected:bool) needs { Mac } {
     set(button,c"setToolTip:",ns(title))
 }
 priv fn select(mut b:Book,path:str) needs { Mac,std.sys.Fs } {
+    b.confirming = false
     b.selected = path.clone()
     b.title = load_text("$path/Title.txt")
     b.notes = load_text("$path/Notes.md")
@@ -69,6 +73,34 @@ priv fn history(mut b:Book) needs { Mac,std.sys.Fs } fails { std.sys.IoError } {
     layout(mut b)
     let _ = Mac.size(value(b.ui,"list"),Mac.sel(c"scrollPoint:"),Size { w:0.0,h:999999.0 })
 }
+priv fn trash_meeting(mut b:Book) needs { Mac,std.sys.Fs } fails { std.sys.IoError } {
+    b.confirming = false
+    let manager = get(Mac.cls(c"NSFileManager"),c"defaultManager")
+    let result:u64 = 0
+    if Mac.trash(manager,Mac.sel(c"trashItemAtURL:resultingItemURL:error:"),url(b.selected),mut result,0) == 0 {
+        b.error = "Could not move this meeting to Trash. Check file permissions."
+        layout(mut b)
+        return
+    }
+    b.trashed = read(get(result,c"path"))
+    // Stop autosave before refreshing the history, even if listing the folder fails.
+    b.selected = ""
+    b.title = ""
+    b.notes = ""
+    b.transcript = ""
+    b.summary = ""
+    b.tab = 0
+    b.pending = false
+    b.error = ""
+    set(b.win,c"makeFirstResponder:",0)
+    set(value(b.ui,"title"),c"setStringValue:",ns(""))
+    for k in ["notes","reader"] { set(value(b.ui,k),c"setString:",ns("")) }
+    history(mut b)?
+    if !b.sessions.is_empty() {
+        let path = b.sessions[0].clone()
+        select(mut b,path)
+    }
+}
 priv fn create(mut b:Book) needs { Mac,std.sys.Fs } fails { std.sys.IoError } {
     let date = get(Mac.cls(c"NSDate"),c"date")
     let formatter = auto(make(c"NSISO8601DateFormatter"))
@@ -99,6 +131,7 @@ priv fn save(mut b:Book) needs { Mac,std.sys.Fs } fails { std.sys.IoError } {
     }
 }
 priv fn launch(mut b:Book,summary:bool) needs { Mac,std.sys.Fs } fails { std.sys.IoError } {
+    b.confirming = false
     let dir = if summary { "${b.root}/.work-${uuid()}" } else { b.selected.clone() }
     if summary {
         std.sys.Fs.make_dir_all(dir)?
@@ -106,7 +139,7 @@ priv fn launch(mut b:Book,summary:bool) needs { Mac,std.sys.Fs } fails { std.sys
     }
     if !summary { b.phase = advance(b.phase,.Retry) }
     let job = make(c"NSTask")
-    configure(job,b,dir,summary)
+    configure(job,b,dir,summary,false)
     let err:u64 = 0
     if Mac.launch(job,Mac.sel(c"launchAndReturnError:"),mut err) == 0 {
         drop_ref(job)
@@ -163,12 +196,15 @@ priv fn complete_job(mut b:Book) needs { Mac,std.sys.Fs } fails { std.sys.IoErro
     layout(mut b)
 }
 
-priv fn configure(job:u64,b:Book,dir:str,summary:bool) needs { Mac } {
-    let model = if summary { "qwen35.gguf" } else { "ggml-large-v3.bin" }
+priv fn configure(job:u64,b:Book,dir:str,summary:bool,preview:bool) needs { Mac } {
+    let model = if summary { "${b.bundle}/Resources/qwen35.gguf" } else { "${b.bundle}/Resources" }
     let lang = match get(value(b.ui,"lang"),c"indexOfSelectedItem") { 0 => "es",1 => "en",_ => "auto" }
     let args = auto(make(c"NSMutableArray"))
-    set(args,c"addObject:",ns("${b.bundle}/Resources/$model"))
+    set(args,c"addObject:",ns(model))
     set(args,c"addObject:",ns(if summary { "summary" } else { lang }))
+    if preview {
+        set(args,c"addObject:",ns("--live"))
+    }
     set(job,c"setExecutableURL:",url("${b.bundle}/MacOS/engine"))
     set(job,c"setArguments:",args)
     set(job,c"setCurrentDirectoryURL:",url(dir))

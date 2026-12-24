@@ -37,7 +37,7 @@ priv fn replay(b:Book,path:str) -> bool needs { Mac } {
     }
     get(reader,c"status") == 2 && value(box,"system") != 0 && value(box,"mic") != 0
 }
-priv fn smoke(mut b:Book,app:u64,path:str) -> u8 needs { Mac,std.sys.Fs,std.sys.Stdio } fails { std.sys.IoError } {
+priv fn smoke(mut b:Book,app:u64,path:str,spanish:bool) -> u8 needs { Mac,std.sys.Fs,std.sys.Stdio } fails { std.sys.IoError } {
     create(mut b)?
     b.phase = .Capturing
     b.started = now()
@@ -45,7 +45,7 @@ priv fn smoke(mut b:Book,app:u64,path:str) -> u8 needs { Mac,std.sys.Fs,std.sys.
     start_live(mut b)?
     if !replay(b,path) { return 5 }
     std.sys.Stdio.write_out("Audio delegate passed\n")?
-    set(value(b.ui,"lang"),c"selectItemAtIndex:",1)
+    set(value(b.ui,"lang"),c"selectItemAtIndex:",if spanish { 0 } else { 1 })
     rotate(mut b)?
     if b.preview == 0 { return 11 }
     while b.preview != 0 {

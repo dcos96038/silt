@@ -27,7 +27,7 @@ priv fn draw(s:State,mut v:ui.View<Msg>) {
             v.button("close","Close",.Close)
         }
         v.scroll("feed",ui.Box { h:.Fill,gap:14.0 }) { mut v =>
-            if s.text.is_empty() { v.text("wait","Waiting for speech…",body) }
+            if s.text.is_empty() { v.text("wait","Listening… First captions after about 3 s plus processing.",body) }
             let lines = s.text.lines()
             for i in 0..lines.len() {
                 let line = lines[lines.len()-1-i]
@@ -57,15 +57,17 @@ pub fn main() -> u8 needs { std.sys.Fs,std.sys.Env,std.sys.Clock } {
         let sh = ui.Window.open(560.0,640.0,"Silt · Live",.Dark,.Standard)
         if !sh.is_open() { return 2 }
         defer sh.close()
+        let _ = sh.set_window_level(.Floating)
         let scene = ui.Scene.new<Msg>(560.0,640.0)
         let s = State {}
         let testing = std.os.args().contains("--check")
         let ev = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind:0u32,mods:0u32,a:0,b:0,t_ns:0u64 })
+        let delayed = std.os.args().contains("--check-update")
         let next:u64 = 0
         while !s.closed {
             let now = std.sys.Clock.now()
             if now >= next && !s.finished {
-                next = now + 500000000
+                next = now + 200000000
                 s.finished = !(std.sys.Fs.exists("active") ?? false)
                 if !s.paused || s.finished {
                     let draft = std.sys.Fs.read_text("draft.txt") ?? s.text.clone()
@@ -79,6 +81,7 @@ pub fn main() -> u8 needs { std.sys.Fs,std.sys.Env,std.sys.Clock } {
             if !(kind is ui.engine.FrameKind.Idle) {
                 let _ = sh.present(mut scene,kind,scene.wants_frame())
             }
+            if delayed && !s.text.is_empty() && !(kind is ui.engine.FrameKind.Idle) { return 0 }
             if testing { return if s.text.is_empty() { 3 } else { 0 } }
             let into:[ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev,0,16)
             if !sh.poll_inputs_with(50,mut into,mut scene,mut s,ui.OutlineText { advance:8.5 },draw,update) { break }
